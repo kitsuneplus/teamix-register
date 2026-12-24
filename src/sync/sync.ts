@@ -14,12 +14,14 @@ export interface SyncConfig {
   device: string
   /** この端末が会計担当か。圏外でも会計を続けられるよう端末に控える。 */
   onDuty: boolean
+  /** 会計を始めるたびに変わる印。 */
+  duty?: string
   /** 共有シートを見分けるID。 */
   book?: string
 }
 
 export interface SharedInfo {
-  holder: { name: string; device: string; since: string } | null
+  holder: { name: string; device: string; since: string; duty?: string } | null
   lastSyncAt: string | null
   book?: string
 }
@@ -90,20 +92,23 @@ function checkedSales(sales: unknown): Sale[] {
 
 export const hello = async (target: Target, fetcher: typeof fetch = fetch) => call<object>(target, 'hello', {}, fetcher)
 
-/** 会計を送る。confirmedは、シートで状態の一致を確認できたものだけ。 */
+/** 会計を送る。confirmedは、シートで状態の一致を確認できたもの。canceledは、シートでだけ取消済みのものと取消日時。 */
 export async function sendSales(
   config: Target, sales: Sale[], events: EventInfo[], fetcher: typeof fetch = fetch,
-): Promise<{ confirmed: Synced; info: SharedInfo }> {
-  const { results, info } = await call<{ results: { id: string; canceled: boolean; conflict?: boolean }[] }>(config, 'sync', {
+): Promise<{ confirmed: Synced; canceled: Record<string, string>; conflicts: number; info: SharedInfo }> {
+  const { results, info } = await call<{ results: { id: string; canceled: boolean; canceledAt?: string; conflict?: boolean }[] }>(config, 'sync', {
     sales: sales.map((sale) => ({ event: events.find((e) => e.id === sale.eventId)?.name ?? '（不明）', sale })),
   }, fetcher)
   if (!Array.isArray(results)) throw new Error('正しい応答がありません')
   const confirmed: Synced = {}
+  const canceled: Record<string, string> = {}
   for (const sale of sales) {
     const result = results.find((r) => r.id === sale.id)
-    if (result && !result.conflict && result.canceled === !!sale.canceledAt) confirmed[sale.id] = stateOf(sale)
+    if (!result || result.conflict) continue
+    if (result.canceled === !!sale.canceledAt) confirmed[sale.id] = stateOf(sale)
+    else if (result.canceledAt) canceled[sale.id] = result.canceledAt
   }
-  return { confirmed, info }
+  return { confirmed, canceled, conflicts: results.filter((r) => r.conflict).length, info }
 }
 
 export async function fetchSales(config: Target, fetcher: typeof fetch = fetch): Promise<{ sales: Sale[]; info: SharedInfo }> {
@@ -112,13 +117,13 @@ export async function fetchSales(config: Target, fetcher: typeof fetch = fetch):
 }
 
 /** ほかの端末が担当中なら sales は null。 */
-export async function startDuty(config: SyncConfig, force: boolean, fetcher: typeof fetch = fetch): Promise<{ sales: Sale[] | null; info: SharedInfo }> {
-  const { held, sales, info } = await call<{ held: boolean; sales?: unknown }>(config, 'start', { device: config.device, force }, fetcher)
+export async function startDuty(config: SyncConfig, force: boolean, duty: string, fetcher: typeof fetch = fetch): Promise<{ sales: Sale[] | null; info: SharedInfo }> {
+  const { held, sales, info } = await call<{ held: boolean; sales?: unknown }>(config, 'start', { device: config.device, force, duty }, fetcher)
   return { sales: held ? null : checkedSales(sales), info }
 }
 
-export const endDuty = async (config: SyncConfig, fetcher: typeof fetch = fetch) =>
-  (await call(config, 'end', { device: config.device }, fetcher)).info
+export const endDuty = async (config: SyncConfig, duty: string | undefined, fetcher: typeof fetch = fetch) =>
+  (await call(config, 'end', { device: config.device, duty }, fetcher)).info
 
 export const fetchCatalog = (config: Target, fetcher: typeof fetch = fetch): Promise<RawCatalog> =>
   call<RawCatalog>(config, 'catalog', {}, fetcher)

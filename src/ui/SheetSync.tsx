@@ -46,7 +46,7 @@ export function ReviewModal({ store }: { store: Store }) {
       {review.kind === 'errors' && <p>共有シートの次の誤りを直してください。直すまで、頒布物の変更は反映されず、新しく会計を始めることもできません。</p>}
       {lines.length > 0 && <ul className="review">{lines.map((line) => <li key={line}>{line}</li>)}</ul>}
       {warnings.length > 0 && <ul className="review warn">{warnings.map((line) => <li key={line}>{line}</li>)}</ul>}
-      {review.kind === 'changes' && <button type="button" className="primary wide" disabled={store.busy} onClick={() => store.applyReview(review.raw)}>{store.busy ? '反映中…' : 'この内容を反映'}</button>}
+      {review.kind === 'changes' && <button type="button" className="primary wide" disabled={store.busy} onClick={() => store.applyReview(review.raw, review.from)}>{store.busy ? '反映中…' : 'この内容を反映'}</button>}
     </Modal>
   )
 }

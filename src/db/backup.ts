@@ -12,11 +12,13 @@ export interface Backup {
   events: EventInfo[]
   eventItems: EventItem[]
   sales: Sale[]
+  /** 会計を記録した共有シートのID。別のシートへ混ぜないために控える。 */
+  book?: string
 }
 
 export async function exportBackup(db: Db, at: string): Promise<Backup> {
-  const { products, events, eventItems, sales } = await loadAll(db)
-  return { app: APP, version: VERSION, exportedAt: at, products, events, eventItems, sales }
+  const { products, events, eventItems, sales, book } = await loadAll(db)
+  return { app: APP, version: VERSION, exportedAt: at, products, events, eventItems, sales, book }
 }
 
 type Check = (value: unknown) => boolean
@@ -51,7 +53,7 @@ export const isSale: Check = (v) => {
 }
 
 const isBackupBody = shape({
-  exportedAt: str,
+  exportedAt: str, book: optional(str),
   products: list(shape({
     id: str, name: str, kind, hidden: bool, createdAt: str, image: optional(isImage),
     components: list(shape({ productId: str, qty: positive })),

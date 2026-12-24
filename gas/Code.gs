@@ -143,7 +143,7 @@ function findMember(key) {
 
 // ---- 会計担当 ----
 
-/** { holder: { name, device, since } | null, lastSyncAt: string | null, book: string }。bookは共有シートを見分けるID。 */
+/** { holder: { name, device, since, duty } | null, lastSyncAt: string | null, book: string }。bookは共有シートを見分けるID。 */
 function readInfo() {
   var properties = PropertiesService.getScriptProperties();
   return { holder: JSON.parse(properties.getProperty('HOLDER') || 'null'), lastSyncAt: properties.getProperty('LAST_SYNC') || null, book: idFrom(SHEET_URL, 'スプレッドシート') };
@@ -155,14 +155,18 @@ function startDuty(request, member) {
   if (holder && holder.device !== request.device && !request.force) return { held: true };
   // 売上を読めることを確かめてから担当にする
   var sales = readSales();
-  var next = { name: member.name, device: request.device, since: new Date().toISOString() };
-  PropertiesService.getScriptProperties().setProperty('HOLDER', JSON.stringify(next));
+  // 同じ端末がすでに担当なら、そのまま続ける
+  if (!holder || holder.device !== request.device) {
+    var next = { name: member.name, device: request.device, since: new Date().toISOString(), duty: request.duty };
+    PropertiesService.getScriptProperties().setProperty('HOLDER', JSON.stringify(next));
+  }
   return { held: false, sales: sales };
 }
 
+/** dutyは担当を始めるたびに変わる印。別の画面や、遅れて届いた操作で外さないために照合する。 */
 function endDuty(request) {
   var holder = readInfo().holder;
-  if (holder && holder.device === request.device) PropertiesService.getScriptProperties().deleteProperty('HOLDER');
+  if (holder && holder.device === request.device && holder.duty === request.duty) PropertiesService.getScriptProperties().deleteProperty('HOLDER');
   return {};
 }
 
@@ -172,9 +176,18 @@ function readSales() {
   var sheet = sheetOf('会計');
   var count = sheet.getLastRow() - 1;
   if (count < 1) return [];
-  return sheet.getRange(2, SALES_DATA, count, 1).getValues()
-    .filter(function (row) { return row[0]; })
-    .map(function (row) { return JSON.parse(row[0]); });
+  var sales = [];
+  sheet.getRange(2, SALES_DATA, count, 1).getValues().forEach(function (row, index) {
+    if (row[0]) sales.push(parseSale(row[0], index + 2));
+  });
+  return sales;
+}
+
+function parseSale(json, row) {
+  var sale = null;
+  try { sale = JSON.parse(json); } catch (e) { /* 下でまとめて知らせる */ }
+  if (!isSale(sale)) throw new Error('「会計」' + row + '行目のデータが壊れています');
+  return sale;
 }
 
 function saveSales(sales) {
@@ -193,19 +206,21 @@ function saveSales(sales) {
   var results = sales.map(function (item) {
     var sale = item.sale;
     var known = saleRows[sale.id];
-    if (known && contentOf(JSON.parse(known[0].data)) !== contentOf(sale)) return { id: sale.id, canceled: known[0].status === CANCELED, conflict: true };
+    var saved = known && parseSale(known[0].data, known[0].row);
+    if (saved && contentOf(saved) !== contentOf(sale)) return { id: sale.id, canceled: !!saved.canceledAt, conflict: true };
     // 一度取り消した会計は、遅れて届いた古い送信で戻さない
-    var canceled = !!sale.canceledAt || (!!known && known[0].status === CANCELED);
+    var canceledAt = (saved && saved.canceledAt) || sale.canceledAt;
+    var canceled = !!canceledAt;
     var status = canceled ? CANCELED : ACTIVE;
     if (!lineRows[sale.id]) newLines = newLines.concat(toLines(sale, item.event, status));
     else if (canceled) markCanceled(lineSheet, lineRows[sale.id], LINES_STATUS);
     if (!known) newSales.push(toSale(sale, item.event, status));
-    else if (sale.canceledAt && !(known[0].status === CANCELED && JSON.parse(known[0].data).canceledAt)) {
+    else if (sale.canceledAt && !(known[0].status === CANCELED && saved.canceledAt)) {
       // 状態からデータまでを1回で書き、一部だけ取消になるのを防ぐ
       var row = toSale(sale, item.event, status).slice(SALES_STATUS - 1);
       saleSheet.getRange(known[0].row, SALES_STATUS, 1, row.length).setValues([row]);
     }
-    return { id: sale.id, canceled: canceled };
+    return { id: sale.id, canceled: canceled, canceledAt: canceledAt };
   });
 
   // 明細を先に書く。途中で止まっても、会計がなければ端末が送り直す
@@ -224,7 +239,7 @@ function isSale(sale) {
   if (sale.canceledAt !== undefined && !date(sale.canceledAt)) return false;
   if (!count(sale.total) || !count(sale.received) || !count(sale.change) || !Array.isArray(sale.lines) || sale.lines.length === 0) return false;
   var valid = sale.lines.every(function (line) {
-    return line && str(line.productId) && str(line.name) && Object.prototype.hasOwnProperty.call(KINDS, line.kind)
+    return line && str(line.productId) && str(line.name) && str(line.kind) && Object.prototype.hasOwnProperty.call(KINDS, line.kind)
       && count(line.unitPrice) && count(line.qty) && line.qty > 0
       && Array.isArray(line.components) && line.components.every(function (part) {
         return part && str(part.productId) && str(part.name) && count(part.qty) && part.qty > 0;

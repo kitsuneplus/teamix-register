@@ -22,6 +22,10 @@ describe('送信', () => {
     const f = good({ results: [{ id: '1', canceled: false }, { id: '2', canceled: false }, { id: '3', canceled: true }] })
     expect((await sendSales(config, [sale('1'), sale('2', 't'), sale('3', 't'), sale('4')], [], f)).confirmed).toEqual({ 1: 'active', 3: 't' })
   })
+  it('シートで取消済みの会計は、取消日時を受け取る', async () => {
+    const f = good({ results: [{ id: '1', canceled: true, canceledAt: 't' }] })
+    expect(await sendSales(config, [sale('1')], [], f)).toMatchObject({ confirmed: {}, canceled: { 1: 't' } })
+  })
   it('内容が食い違う会計は、送信済みにしない', async () => {
     const f = good({ results: [{ id: '1', canceled: false, conflict: true }] })
     expect((await sendSales(config, [sale('1')], [], f)).confirmed).toEqual({})
@@ -49,7 +53,7 @@ it('壊れた会計データを受け取らない', async () => {
 })
 
 it('担当中の端末があれば売上を受け取らない', async () => {
-  expect((await startDuty(config, false, good({ held: true }))).sales).toBeNull()
+  expect((await startDuty(config, false, 'x', good({ held: true }))).sales).toBeNull()
 })
 
 it('接続コードを読む', () => {

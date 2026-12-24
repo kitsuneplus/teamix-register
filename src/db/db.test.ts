@@ -4,7 +4,7 @@ import type { Sale } from '../domain/types'
 import { exportBackup, parseBackup, restoreBackup } from './backup'
 import type { SyncConfig } from '../sync/sync'
 import {
-  cancelSale, clearAll, loadAll, markSynced, mergeSales, openDb, patchSyncConfig, removeSample, replaceCatalog, replaceSales, saveSale, setSyncConfig, type Db,
+  applyCanceled, cancelSale, clearAll, loadAll, markSynced, mergeSales, openDb, patchSyncConfig, removeSample, replaceCatalog, replaceSales, saveSale, setSyncConfig, type Db,
 } from './db'
 import { sampleData } from '../sample'
 
@@ -99,6 +99,30 @@ describe('シートとの接続', () => {
     await setSyncConfig(db, { ...config, book: 'A' })
     await clearAll(db)
     await setSyncConfig(db, { ...config, book: 'B' })
+  })
+  it('ほかの端末での取消を取り込み、送信済みにする', async () => {
+    await saveSale(db, sale('s1'))
+    await setSyncConfig(db, offDuty)
+    await applyCanceled(db, config, { s1: 't', 知らない会計: 't' })
+    expect(await loadAll(db)).toMatchObject({ sales: [{ id: 's1', canceledAt: 't' }], synced: { s1: 't' } })
+    expect((await loadAll(db)).sales).toHaveLength(1)
+  })
+  it('前の担当への遅れた応答で、始め直した担当を止めない', async () => {
+    await setSyncConfig(db, { ...config, duty: '2' })
+    await expect(patchSyncConfig(db, { ...config, duty: '1' }, { onDuty: false })).rejects.toThrow('変わりました')
+    expect((await loadAll(db)).syncConfig?.onDuty).toBe(true)
+  })
+  it('バックアップを通しても、別の共有シートへ会計を混ぜない', async () => {
+    await setSyncConfig(db, { ...config, book: 'A' })
+    await saveSale(db, sale('s1'))
+    const backup = parseBackup(JSON.stringify(await exportBackup(db, 't')))
+    const other = await openDb(`test-${n++}`)
+    await restoreBackup(other, backup)
+    await expect(setSyncConfig(other, { ...config, book: 'B' })).rejects.toThrow('別の共有シート')
+    await clearAll(other)
+    await setSyncConfig(other, { ...config, book: 'B' })
+    await expect(restoreBackup(other, backup)).rejects.toThrow('別の共有シート')
+    expect((await loadAll(other)).sales).toEqual([])
   })
   it('遅れて終わった古い接続の処理を、新しい接続に反映しない', async () => {
     await setSyncConfig(db, { ...offDuty, url: '別' })
