@@ -22,6 +22,14 @@ export function App() {
 
   useEffect(() => { navigator.storage?.persist?.().catch(() => {}) }, [])
 
+  const applyUpdate = async () => {
+    // 初めて開いた画面では部品側が再読込しないため、新しい版が有効になったら自分で読み直す
+    const waiting = (await navigator.serviceWorker.getRegistration())?.waiting
+    if (!waiting) return window.location.reload()
+    waiting.addEventListener('statechange', () => { if (waiting.state === 'activated') window.location.reload() })
+    await updateServiceWorker(true)
+  }
+
   const event = data?.events.find((e) => e.id === data.currentEventId)
   const [label, detail] = syncLabel(store)
   const viewer = data?.syncConfig?.role === 'viewer'
@@ -41,7 +49,7 @@ export function App() {
             : tab === 'sales' ? <Sales store={store} data={data} />
             : tab === 'products' ? <Products store={store} data={data} />
             : tab === 'events' ? <Events store={store} data={data} />
-            : tab === 'settings' ? <Settings store={store} data={data} updateReady={updateReady} applyUpdate={() => updateServiceWorker(true)} />
+            : tab === 'settings' ? <Settings store={store} data={data} updateReady={updateReady} applyUpdate={applyUpdate} />
             : viewer && event ? <Status store={store} data={data} event={event} />
             : viewer ? <p className="empty">{store.sync.error ?? '共有シートを読み込んでいます'}</p>
             : !canSell(data) ? <DutyPanel store={store} data={data} />
