@@ -3,6 +3,7 @@ import type { AppData } from '../db/db'
 import { eventSummary, workTotals, yearTotals } from '../domain/calc'
 import type { Store } from '../store'
 import { formatTime, useAsk, yen } from './common'
+import { SyncButton } from './SheetSync'
 
 export function Sales({ store, data }: { store: Store; data: AppData }) {
   const ask = useAsk()
@@ -21,6 +22,7 @@ export function Sales({ store, data }: { store: Store; data: AppData }) {
   return (
     <div className="page">
       <h1>売上</h1>
+      <SyncButton store={store} />
       <label className="field">イベント
         <select value={eventId} onChange={(e) => setEventId(e.target.value)}>
           {data.events.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}

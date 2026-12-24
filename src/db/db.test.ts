@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Sale } from '../domain/types'
 import { exportBackup, parseBackup, restoreBackup } from './backup'
-import { cancelSale, loadAll, openDb, saveSale, type Db } from './db'
+import { cancelSale, clearAll, loadAll, markSynced, openDb, saveSale, setSyncConfig, type Db } from './db'
 
 const sale = (id: string): Sale => ({
   id, eventId: 'e', at: '2026-12-29T03:00:00.000Z', total: 500, received: 1000, change: 500,
@@ -40,6 +40,25 @@ describe('会計の保存', () => {
     await cancelSale(db, 's1', 't1')
     await cancelSale(db, 's1', 't2')
     expect((await loadAll(db)).sales[0]?.canceledAt).toBe('t1')
+  })
+})
+
+describe('シートとの接続', () => {
+  const config = { url: 'u', key: 'ひみつ' }
+  it('秘密キーをバックアップに含めず、復元と全削除では接続を保つ', async () => {
+    await setSyncConfig(db, config)
+    await markSynced(db, config, { s1: 'active' })
+    const backup = await exportBackup(db, 't')
+    expect(JSON.stringify(backup)).not.toContain('ひみつ')
+    await restoreBackup(db, backup)
+    expect(await loadAll(db)).toMatchObject({ syncConfig: config, synced: {} })
+    await clearAll(db)
+    expect(await loadAll(db)).toMatchObject({ syncConfig: config, products: [] })
+  })
+  it('送信中に接続先が変わったら、送信済みにしない', async () => {
+    await setSyncConfig(db, { url: '別', key: 'k' })
+    expect(await markSynced(db, config, { s1: 'active' })).toBeNull()
+    expect((await loadAll(db)).synced).toEqual({})
   })
 })
 

@@ -1,5 +1,5 @@
 import type { EventInfo, EventItem, Product, Sale } from '../domain/types'
-import { loadAll, type Db } from './db'
+import { loadAll, replaceAll, type Db } from './db'
 
 const APP = 'teamix-register'
 const VERSION = 1
@@ -64,17 +64,4 @@ export function parseBackup(text: string): Backup {
   return data as Backup
 }
 
-/** 端末のデータ全体を置き換える。途中で失敗した場合は元のまま。 */
-export async function restoreBackup(db: Db, backup: Backup): Promise<void> {
-  const names = ['products', 'events', 'eventItems', 'sales', 'meta'] as const
-  const tx = db.transaction(names, 'readwrite', { durability: 'strict' })
-  const work = names.map((name) => tx.objectStore(name).clear())
-  await Promise.all([
-    ...work,
-    ...backup.products.map((v) => tx.objectStore('products').put(v)),
-    ...backup.events.map((v) => tx.objectStore('events').put(v)),
-    ...backup.eventItems.map((v) => tx.objectStore('eventItems').put(v)),
-    ...backup.sales.map((v) => tx.objectStore('sales').put(v)),
-    tx.done,
-  ])
-}
+export const restoreBackup = (db: Db, backup: Backup): Promise<void> => replaceAll(db, backup)

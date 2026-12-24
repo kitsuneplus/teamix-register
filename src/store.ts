@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { exportBackup, restoreBackup, type Backup } from './db/backup'
-import { cancelSale, clearAll, loadAll, openDb, saveEvent, saveSale, type AppData, type Db } from './db/db'
+import {
+  cancelSale, clearAll, loadAll, markSynced, openDb, saveEvent, saveSale, setSyncConfig, type AppData, type Db,
+} from './db/db'
 import type { CartQty, EventInfo, EventItem, Product, Sale } from './domain/types'
 import { sampleData } from './sample'
+import { BATCH_SIZE, checkConnection, pendingSales, sendSales, type SyncConfig } from './sync/sync'
+
+const RETRY_MS = 60_000
 
 export function newId(): string {
   // randomUUIDはHTTPSでしか使えないため、試用中のHTTP接続用に代替を持つ
@@ -18,6 +23,8 @@ export function useStore() {
   const cartVersion = useRef(0)
   const [data, setData] = useState<AppData | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const sending = useRef(false)
+  const [sync, setSync] = useState<{ sending: boolean; error: string | null }>({ sending: false, error: null })
 
   const show = useCallback((next: AppData) => {
     current.current = next
@@ -107,10 +114,61 @@ export function useStore() {
       await d.put('meta', sample.events[0]!.id, 'currentEventId')
     }),
     clearAll: () => run(clearAll),
+    /** 接続を確かめてから保存する。失敗したら理由を返す。 */
+    async connectSheet(config: SyncConfig): Promise<string | null> {
+      try {
+        await checkConnection(config)
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e)
+      }
+      return (await run((d) => setSyncConfig(d, config))) ? null : '端末に設定を保存できません'
+    },
+    disconnectSheet: () => run((d) => setSyncConfig(d, undefined)),
     clearError: () => setError(null),
   }), [run, show, fail])
 
-  return { data, error, ...actions }
+  /** 未送信の会計を古い順に送る。会計の保存とは独立しており、失敗しても会計には影響しない。 */
+  const syncNow = useCallback(async () => {
+    if (sending.current || !current.current?.syncConfig) return
+    sending.current = true
+    setSync({ sending: true, error: null })
+    let failure: string | null = null
+    try {
+      while (db.current && current.current?.syncConfig) {
+        const { sales, synced, events, syncConfig } = current.current
+        const batch = pendingSales(sales, synced).reverse().slice(0, BATCH_SIZE)
+        if (batch.length === 0) break
+        const confirmed = await sendSales(syncConfig, batch, events)
+        const next = await markSynced(db.current, syncConfig, confirmed)
+        if (next) show({ ...current.current, synced: next })
+        const missing = batch.length - Object.keys(confirmed).length
+        if (missing > 0) throw new Error(`${missing}件はシートの状態と一致しません`)
+      }
+    } catch (e) {
+      failure = e instanceof Error ? e.message : String(e)
+    } finally {
+      sending.current = false
+      setSync({ sending: false, error: failure })
+    }
+  }, [show])
+
+  const pending = useMemo(() => (data ? pendingSales(data.sales, data.synced).length : 0), [data])
+  const connected = data?.syncConfig
+  useEffect(() => {
+    if (!connected || pending === 0) return
+    const onVisible = () => { if (document.visibilityState === 'visible') syncNow() }
+    syncNow()
+    const timer = setInterval(syncNow, RETRY_MS)
+    window.addEventListener('online', syncNow)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('online', syncNow)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [connected?.url, connected?.key, pending, syncNow])
+
+  return { data, error, sync, pending, syncNow, ...actions }
 }
 
 /** 最後のバックアップより後に、追加または取消された会計の数。 */

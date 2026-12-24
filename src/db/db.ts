@@ -1,12 +1,13 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import type { Cart, EventInfo, EventItem, Product, Sale } from '../domain/types'
+import type { SyncConfig, Synced } from '../sync/sync'
 
 interface Schema extends DBSchema {
   products: { key: string; value: Product }
   events: { key: string; value: EventInfo }
   eventItems: { key: [string, string]; value: EventItem }
   sales: { key: string; value: Sale }
-  /** cart / currentEventId / lastBackupAt */
+  /** cart / currentEventId / lastBackupAt / syncConfig / synced */
   meta: { key: string; value: unknown }
 }
 
@@ -20,6 +21,8 @@ export interface AppData {
   cart?: Cart
   currentEventId?: string
   lastBackupAt?: string
+  syncConfig?: SyncConfig
+  synced: Synced
 }
 
 export const openDb = (name = 'teamix-register'): Promise<Db> =>
@@ -36,7 +39,7 @@ export const openDb = (name = 'teamix-register'): Promise<Db> =>
 export async function loadAll(db: Db): Promise<AppData> {
   const tx = db.transaction(['products', 'events', 'eventItems', 'sales', 'meta'])
   const meta = tx.objectStore('meta')
-  const [products, events, eventItems, sales, cart, currentEventId, lastBackupAt] = await Promise.all([
+  const [products, events, eventItems, sales, cart, currentEventId, lastBackupAt, syncConfig, synced] = await Promise.all([
     tx.objectStore('products').getAll(),
     tx.objectStore('events').getAll(),
     tx.objectStore('eventItems').getAll(),
@@ -44,6 +47,8 @@ export async function loadAll(db: Db): Promise<AppData> {
     meta.get('cart'),
     meta.get('currentEventId'),
     meta.get('lastBackupAt'),
+    meta.get('syncConfig'),
+    meta.get('synced'),
   ])
   return {
     products: products.sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
@@ -53,6 +58,8 @@ export async function loadAll(db: Db): Promise<AppData> {
     cart: cart as Cart | undefined,
     currentEventId: currentEventId as string | undefined,
     lastBackupAt: lastBackupAt as string | undefined,
+    syncConfig: syncConfig as SyncConfig | undefined,
+    synced: (synced as Synced | undefined) ?? {},
   }
 }
 
@@ -82,9 +89,46 @@ export async function saveEvent(db: Db, event: EventInfo, items: EventItem[]): P
   await tx.done
 }
 
-export async function clearAll(db: Db): Promise<void> {
+export interface Contents { products: Product[]; events: EventInfo[]; eventItems: EventItem[]; sales: Sale[] }
+
+/** 端末のデータ全体を置き換える。途中で失敗した場合は元のまま。シートとの接続設定だけは残す。 */
+export async function replaceAll(db: Db, next: Contents): Promise<void> {
   const names = ['products', 'events', 'eventItems', 'sales', 'meta'] as const
-  const tx = db.transaction(names, 'readwrite')
-  await Promise.all(names.map((name) => tx.objectStore(name).clear()))
+  const tx = db.transaction(names, 'readwrite', { durability: 'strict' })
+  const meta = tx.objectStore('meta')
+  const syncConfig = await meta.get('syncConfig')
+  await Promise.all([
+    ...names.map((name) => tx.objectStore(name).clear()),
+    ...next.products.map((v) => tx.objectStore('products').put(v)),
+    ...next.events.map((v) => tx.objectStore('events').put(v)),
+    ...next.eventItems.map((v) => tx.objectStore('eventItems').put(v)),
+    ...next.sales.map((v) => tx.objectStore('sales').put(v)),
+    ...(syncConfig ? [meta.put(syncConfig, 'syncConfig')] : []),
+    tx.done,
+  ])
+}
+
+export const clearAll = (db: Db) => replaceAll(db, { products: [], events: [], eventItems: [], sales: [] })
+
+/** 接続先を保存する。会計は改めてすべて送る（シート側で重複を防ぐ）。 */
+export async function setSyncConfig(db: Db, config: SyncConfig | undefined): Promise<void> {
+  const tx = db.transaction('meta', 'readwrite')
+  if (config) await tx.store.put(config, 'syncConfig')
+  else await tx.store.delete('syncConfig')
+  await tx.store.delete('synced')
   await tx.done
+}
+
+/** シートで確認できた会計を記録する。送信中に接続先が変わっていたら何もしない。 */
+export async function markSynced(db: Db, config: SyncConfig, confirmed: Synced): Promise<Synced | null> {
+  const tx = db.transaction('meta', 'readwrite')
+  const now = (await tx.store.get('syncConfig')) as SyncConfig | undefined
+  if (now?.url !== config.url || now.key !== config.key) {
+    await tx.done
+    return null
+  }
+  const synced = { ...((await tx.store.get('synced')) as Synced | undefined), ...confirmed }
+  await tx.store.put(synced, 'synced')
+  await tx.done
+  return synced
 }

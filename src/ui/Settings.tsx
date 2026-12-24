@@ -3,6 +3,7 @@ import { parseBackup } from '../db/backup'
 import type { AppData } from '../db/db'
 import { unsavedSales, type Store } from '../store'
 import { formatTime, useAsk } from './common'
+import { SheetSync } from './SheetSync'
 
 const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
 
@@ -90,9 +91,10 @@ export function Settings({ store, data, updateReady, applyUpdate }: {
         <input type="file" accept=".json,application/json" onChange={(e) => { restore(e.target.files?.[0]); e.target.value = '' }} />
       </label>
 
+      <SheetSync store={store} />
+
       <h2>端末の状態</h2>
       <ul className="status">
-        <li>Googleスプレッドシート：未接続（端末に保存）</li>
         <li>オフライン起動：{offline ? '準備完了' : '準備できていません'}</li>
         <li>保存データの保護：{persisted ? '有効' : '未設定（ホーム画面に追加してください）'}</li>
       </ul>

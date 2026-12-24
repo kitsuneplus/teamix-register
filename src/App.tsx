@@ -8,6 +8,7 @@ import { Products } from './ui/Products'
 import { Register } from './ui/Register'
 import { Sales } from './ui/Sales'
 import { Settings } from './ui/Settings'
+import { syncLabel } from './ui/SheetSync'
 
 const TABS = [['register', 'レジ'], ['sales', '売上'], ['products', '商品'], ['events', 'イベント'], ['settings', '設定']] as const
 type Tab = (typeof TABS)[number][0]
@@ -22,6 +23,7 @@ export function App() {
   useEffect(() => { navigator.storage?.persist?.().catch(() => {}) }, [])
 
   const event = data?.events.find((e) => e.id === data.currentEventId)
+  const [label, detail] = syncLabel(store)
   const alerts = data ? unsavedSales(data) : 0
 
   return (
@@ -30,7 +32,7 @@ export function App() {
         <header className="top">
           {logoFailed ? <strong className="logo-text">TeaMIX</strong> : <img className="logo" src={logo} alt="TeaMIX" onError={() => setLogoFailed(true)} />}
           <span className="top-event">{event?.name}</span>
-          <span className="offline">未接続<small>端末に保存</small></span>
+          <span className="offline">{label}<small>{detail}</small></span>
         </header>
         {error && <p className="error" role="alert">{error}<button type="button" onClick={store.clearError}>閉じる</button></p>}
         <main>

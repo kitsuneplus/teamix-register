@@ -85,7 +85,7 @@ main { flex: 1; min-height: 0; overflow: auto; }
 .modal { width: min(100vw - 24px, 480px); max-height: calc(100dvh - 24px); overflow: auto; padding: 16px; color: var(--cream); background: var(--navy); border: 1px solid var(--gold); border-radius: 16px; }
 .modal::backdrop { background: rgb(5 10 24 / .75); }
 .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-.modal form { display: grid; gap: 16px; }
+.modal form, .sync-form { display: grid; gap: 16px; }
 .modal > p { margin-bottom: 16px; }
 .cash > div { display: flex; justify-content: space-between; align-items: baseline; }
 .cash dd { font-size: 1.4rem; font-weight: 700; }
@@ -127,6 +127,8 @@ legend { padding: 0 4px; color: var(--gold); }
 .event-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; align-items: end; padding-bottom: 8px; }
 .event-inputs .check { grid-column: 1 / -1; }
 .message { padding: 8px 12px; border-left: 4px solid var(--gold); background: var(--panel); }
+.sync-now { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px 12px; }
+.sync-now .message { grid-column: 1 / -1; }
 .status li { padding: 8px 0; border-bottom: 1px solid var(--line); }
 
 @media (min-width: 760px) {
