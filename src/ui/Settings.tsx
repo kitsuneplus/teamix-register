@@ -36,6 +36,7 @@ export function Settings({ store, data, updateReady, applyUpdate }: {
   const [persisted, setPersisted] = useState<boolean | null>(null)
   const [offline, setOffline] = useState(false)
   const unsaved = unsavedSales(data)
+  const viewer = data.syncConfig?.role === 'viewer'
 
   useEffect(() => {
     navigator.storage?.persisted?.().then(setPersisted).catch(() => setPersisted(null))
@@ -48,7 +49,11 @@ export function Settings({ store, data, updateReady, applyUpdate }: {
       const content = JSON.stringify(await store.createBackup(at))
       const stamp = new Date().toLocaleString('sv-SE').replace(/[-:]/g, '').replace(' ', '-')
       const delivered = await deliver(new File([content], `teamix-backup-${stamp}.json`, { type: 'application/json' }))
-      if (delivered && await store.markBackup(at)) setMessage('バックアップを書き出しました。保存先にファイルがあるか確認してください。')
+      if (!delivered) return
+      // 書き出しを始めただけでは保存できたと分からないので、本人の確認を待つ
+      const found = await ask({ title: 'ファイルの確認', body: '保存先に、今の時刻のバックアップファイルがありますか？', ok: 'ファイルを確認した' })
+      if (!found) setMessage('ファイルを確認できるまで、バックアップ済みにはしません。')
+      else if (await store.markBackup(at)) setMessage('バックアップを記録しました。')
     } catch (e) {
       setMessage(`バックアップを書き出せませんでした（${e instanceof Error ? e.message : String(e)}）`)
     }
@@ -72,7 +77,7 @@ export function Settings({ store, data, updateReady, applyUpdate }: {
   const erase = async () => {
     const ok = await ask({
       title: '全データの削除',
-      body: `商品、イベント、会計${data.sales.length}件をすべて削除します。元に戻せません。${unsaved > 0 ? `バックアップしていない会計が${unsaved}件あります。` : ''}`,
+      body: `商品、イベント、会計${data.sales.length}件をこの端末から削除します。元に戻せません。${data.syncConfig ? '共有シートの記録は消えません。' : ''}${unsaved > 0 ? `バックアップしていない会計が${unsaved}件あります。` : ''}`,
       ok: 'すべて削除',
     })
     if (ok && await store.clearAll()) setMessage('すべて削除しました。')
@@ -83,6 +88,9 @@ export function Settings({ store, data, updateReady, applyUpdate }: {
       <h1>設定</h1>
       {message && <p className="message" role="status">{message}</p>}
 
+      <SheetSync store={store} />
+
+      {!viewer && <>
       <h2>バックアップ</h2>
       <p>{data.lastBackupAt ? `最後の書き出し：${formatTime(data.lastBackupAt)}` : 'まだ書き出していません。'}{unsaved > 0 && `　バックアップしていない会計：${unsaved}件`}</p>
       <p className="hint">イベント当日は、昼と終了後に書き出してください。</p>
@@ -91,7 +99,7 @@ export function Settings({ store, data, updateReady, applyUpdate }: {
         <input type="file" accept=".json,application/json" onChange={(e) => { restore(e.target.files?.[0]); e.target.value = '' }} />
       </label>
 
-      <SheetSync store={store} />
+      </>}
 
       <h2>端末の状態</h2>
       <ul className="status">
@@ -100,8 +108,8 @@ export function Settings({ store, data, updateReady, applyUpdate }: {
       </ul>
       {updateReady && <button type="button" className="primary wide" onClick={applyUpdate}>新しい版に更新</button>}
 
-      <h2>試用と初期化</h2>
-      {data.products.length === 0 && data.events.length === 0 && data.sales.length === 0
+      {!viewer && <h2>試用と初期化</h2>}
+      {viewer ? null : !data.syncConfig && data.products.length === 0 && data.events.length === 0 && data.sales.length === 0
         ? <button type="button" className="wide" onClick={store.loadSample}>架空データで試す</button>
         : <button type="button" className="danger wide" onClick={erase}>全データを削除</button>}
       <p className="hint">TeaMIX Register {__APP_VERSION__}</p>

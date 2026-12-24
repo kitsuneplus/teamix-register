@@ -1,24 +1,33 @@
 /**
- * TeaMIX Register の売上を、このスプレッドシートに記録する。
- * 最初に setup を1回実行してから「ウェブアプリ」としてデプロイする。手順は docs/sheet-setup.md。
- * 秘密キーはこのファイルに書かない。
- *
- * @OnlyCurrentDoc
+ * TeaMIX Register と共有スプレッドシートをつなぐ。手順は docs/sheet-setup.md。
+ * シートに付属させず、単独の非公開プロジェクトとして使う（付属させると、シートの編集者がキーを見られるため）。
  */
-var SALES_HEAD = ['会計ID', 'イベント', '日時', '合計', '預かり', '釣り銭', '状態', '取消日時', '内容', '受信日時'];
+var SALES_HEAD = ['会計ID', 'イベント', '日時', '合計', '預かり', '釣り銭', '状態', '取消日時', '内容', '受信日時', 'データ（編集しない）'];
 var LINES_HEAD = ['会計ID', 'イベント', '日時', '商品', '種類', '単価', '数量', '小計', 'セット内訳（1組）', '状態'];
+var EVENTS_HEAD = ['イベントID（自動）', 'イベント名', '開催日'];
+var ITEMS_HEAD = ['商品ID（自動）', 'イベント名', '商品名', '種類', '価格', '搬入数', '単品販売', 'セット内容（例：本A×1、本B×1）', '表紙のファイル名'];
 var SALES_STATUS = 7;
+var SALES_DATA = 11;
 var LINES_STATUS = 10;
 var ACTIVE = '有効';
 var CANCELED = '取消済み';
 var KINDS = { single: '単品', sharedSet: 'セット（在庫共有）', independentSet: 'セット（袋詰め済み）' };
+var ROLES = { '会計': 'register', '閲覧': 'viewer' };
 
-/** 何度実行しても、記録済みの売上と秘密キーは変わらない。 */
+// ---- 準備（エディタから実行する） ----
+
+/** 何度実行しても、記録済みの売上と発行済みのキーは変わらない。 */
 function setup() {
-  var book = SpreadsheetApp.getActiveSpreadsheet();
+  var book = openBook();
+  DriveApp.getFolderById(idFrom(COVER_FOLDER_URL, '表紙フォルダ')).getName();
   book.setSpreadsheetTimeZone('Asia/Tokyo');
-  prepareSheet(book, '会計', SALES_HEAD);
-  prepareSheet(book, '明細', LINES_HEAD);
+  protect(prepareSheet(book, '会計', SALES_HEAD));
+  protect(prepareSheet(book, '明細', LINES_HEAD));
+  var events = prepareSheet(book, 'イベント', EVENTS_HEAD);
+  if (events.getLastRow() === 1) events.getRange(2, 1, 1, 3).setValues([['', 'C109', '2026/12/29']]);
+  var items = prepareSheet(book, '頒布物', ITEMS_HEAD);
+  items.getRange('D2:D200').setDataValidation(choices([KINDS.single, KINDS.sharedSet, KINDS.independentSet]));
+  items.getRange('G2:G200').setDataValidation(choices(['する', 'しない']));
 
   if (!book.getSheetByName('集計')) {
     var summary = book.insertSheet('集計');
@@ -26,16 +35,43 @@ function setup() {
     summary.getRange('A2').setFormula('=IFERROR(QUERY(\'会計\'!A:J,"select B, count(A), sum(D) where G=\'有効\' group by B label B \'イベント\', count(A) \'会計数\', sum(D) \'売上\'",1),"まだ売上がありません")');
     summary.getRange('E1').setValue('商品別（取消を除く）');
     summary.getRange('E2').setFormula('=IFERROR(QUERY(\'明細\'!A:J,"select B, D, sum(G), sum(H) where J=\'有効\' group by B, D label B \'イベント\', D \'商品\', sum(G) \'数量\', sum(H) \'売上\'",1),"まだ売上がありません")');
+    protect(summary);
   }
+  updateMembers();
+}
 
-  var properties = PropertiesService.getScriptProperties();
-  if (!properties.getProperty('KEY')) properties.setProperty('KEY', (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''));
-  var connect = book.getSheetByName('接続設定') || book.insertSheet('接続設定');
-  connect.getRange('A1:B3').setValues([
-    ['秘密キー', properties.getProperty('KEY')],
-    ['ウェブアプリのURL', connect.getRange('B2').getValue() || '（デプロイ後に表示されるURLをここへ貼る）'],
-    ['注意', 'このシートは誰とも共有しないでください'],
-  ]);
+/** MEMBERSに合わせてキーを発行、停止し、実行ログに表示する。 */
+function updateMembers() {
+  var before = readMembers();
+  var after = {};
+  MEMBERS.forEach(function (member) {
+    if (!member.name || !ROLES[member.role]) throw new Error('MEMBERSの名前と役割（会計か閲覧）を確認してください');
+    if (after[member.name]) throw new Error('MEMBERSに同じ名前があります：' + member.name);
+    var key = before[member.name] ? before[member.name].key : (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+    after[member.name] = { role: ROLES[member.role], key: key };
+  });
+  PropertiesService.getScriptProperties().setProperty('MEMBERS', JSON.stringify(after));
+  if (!/\/exec$/.test(WEB_APP_URL)) {
+    console.log('準備ができました。デプロイした後、Settings.gsのWEB_APP_URLにURLを貼り、もう一度実行すると接続コードが表示されます。');
+    return;
+  }
+  console.log('接続コード（本人にだけ、1人ずつ渡してください）\n' + MEMBERS.map(function (member) {
+    return member.name + '（' + member.role + '）\n' + WEB_APP_URL + '#' + after[member.name].key;
+  }).join('\n'));
+}
+
+function readMembers() {
+  return JSON.parse(PropertiesService.getScriptProperties().getProperty('MEMBERS') || '{}');
+}
+
+function idFrom(url, label) {
+  var match = /\/(?:d|folders)\/([\w-]+)/.exec(url);
+  if (!match) throw new Error('Settings.gsの' + label + 'のURLを確認してください');
+  return match[1];
+}
+
+function openBook() {
+  return SpreadsheetApp.openById(idFrom(SHEET_URL, 'スプレッドシート'));
 }
 
 function prepareSheet(book, name, head) {
@@ -44,28 +80,51 @@ function prepareSheet(book, name, head) {
     sheet.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold');
     sheet.setFrozenRows(1);
   }
+  return sheet;
 }
 
-/** キーが漏れたときに実行する。以前のキーは使えなくなる。 */
-function resetKey() {
-  PropertiesService.getScriptProperties().deleteProperty('KEY');
-  setup();
+function choices(values) {
+  return SpreadsheetApp.newDataValidation().requireValueInList(values, true).setAllowInvalid(false).build();
 }
+
+/** 所有者とこのスクリプトだけが書けるようにする。 */
+function protect(sheet) {
+  if (sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET).length > 0) return;
+  var protection = sheet.protect().setDescription('TeaMIX Registerが記録するため編集しない');
+  protection.removeEditors(protection.getEditors());
+  if (protection.canDomainEdit()) protection.setDomainEdit(false);
+}
+
+// ---- アプリからの受付 ----
+
+/** 操作 → 使える役割。ここにない操作は受け付けない。 */
+var ACTIONS = {
+  hello: { roles: ['register', 'viewer'], run: function () { return {}; } },
+  catalog: { roles: ['register', 'viewer'], locked: true, run: readCatalog },
+  cover: { roles: ['register', 'viewer'], run: readCover },
+  pull: { roles: ['register', 'viewer'], run: function () { return { sales: readSales() }; } },
+  sync: { roles: ['register'], locked: true, run: function (request) { return { results: saveSales(request.sales) }; } },
+  start: { roles: ['register'], locked: true, run: startDuty },
+  end: { roles: ['register'], locked: true, run: endDuty },
+};
 
 function doPost(e) {
   var lock = LockService.getScriptLock();
   try {
     var request = JSON.parse(e.postData.contents);
-    var key = PropertiesService.getScriptProperties().getProperty('KEY');
-    if (!key || request.key !== key) return reply({ ok: false, error: 'key' });
-    if (request.ping) return reply({ ok: true, results: [] });
-    if (!Array.isArray(request.sales)) return reply({ ok: false, error: 'format' });
-    if (!lock.tryLock(15000)) return reply({ ok: false, error: 'busy' });
-    var results = saveSales(request.sales);
-    SpreadsheetApp.flush();
-    return reply({ ok: true, results: results });
+    var member = findMember(request.key);
+    if (!member) return reply({ ok: false, error: 'key' });
+    var action = Object.prototype.hasOwnProperty.call(ACTIONS, request.action) ? ACTIONS[request.action] : null;
+    if (!action) return reply({ ok: false, error: 'format' });
+    if (action.roles.indexOf(member.role) < 0) return reply({ ok: false, error: 'role' });
+    if (action.locked && !lock.tryLock(15000)) return reply({ ok: false, error: 'busy' });
+    var data = action.run(request, member);
+    data.member = { name: member.name, role: member.role };
+    data.info = readInfo();
+    if (action.locked) SpreadsheetApp.flush();
+    return reply({ ok: true, data: data });
   } catch (error) {
-    return reply({ ok: false, error: 'server', detail: String(error) });
+    return reply({ ok: false, error: 'server', detail: String(error && error.message || error) });
   } finally {
     if (lock.hasLock()) lock.releaseLock();
   }
@@ -75,27 +134,68 @@ function reply(body) {
   return ContentService.createTextOutput(JSON.stringify(body)).setMimeType(ContentService.MimeType.JSON);
 }
 
-function saveSales(sales) {
-  var book = SpreadsheetApp.getActiveSpreadsheet();
-  var saleSheet = book.getSheetByName('会計');
-  var lineSheet = book.getSheetByName('明細');
-  if (!saleSheet || !lineSheet) throw new Error('「会計」または「明細」シートがありません');
+function findMember(key) {
+  if (typeof key !== 'string' || !key) return null;
+  var members = readMembers();
+  var name = Object.keys(members).filter(function (n) { return members[n].key === key; })[0];
+  return name === undefined ? null : { name: name, role: members[name].role };
+}
 
+// ---- 会計担当 ----
+
+/** { holder: { name, device, since } | null, lastSyncAt: string | null } */
+function readInfo() {
+  var properties = PropertiesService.getScriptProperties();
+  return { holder: JSON.parse(properties.getProperty('HOLDER') || 'null'), lastSyncAt: properties.getProperty('LAST_SYNC') || null };
+}
+
+function startDuty(request, member) {
+  if (!request.device) throw new Error('端末の情報がありません');
+  var holder = readInfo().holder;
+  if (holder && holder.device !== request.device && !request.force) return { held: true };
+  var next = { name: member.name, device: request.device, since: new Date().toISOString() };
+  PropertiesService.getScriptProperties().setProperty('HOLDER', JSON.stringify(next));
+  return { held: false, sales: readSales() };
+}
+
+function endDuty(request) {
+  var holder = readInfo().holder;
+  if (holder && holder.device === request.device) PropertiesService.getScriptProperties().deleteProperty('HOLDER');
+  return {};
+}
+
+// ---- 売上 ----
+
+function readSales() {
+  var sheet = sheetOf('会計');
+  var count = sheet.getLastRow() - 1;
+  if (count < 1) return [];
+  return sheet.getRange(2, SALES_DATA, count, 1).getValues()
+    .filter(function (row) { return row[0]; })
+    .map(function (row) { return JSON.parse(row[0]); });
+}
+
+function saveSales(sales) {
+  if (!Array.isArray(sales)) throw new Error('会計の形式が違います');
+  var saleSheet = sheetOf('会計');
+  var lineSheet = sheetOf('明細');
   var saleRows = rowsById(saleSheet, SALES_STATUS);
   var lineRows = rowsById(lineSheet, LINES_STATUS);
   var newSales = [];
   var newLines = [];
-  var results = sales.map(function (sale) {
+  var results = sales.map(function (item) {
+    var sale = item.sale;
     var known = saleRows[sale.id];
     // 一度取り消した会計は、遅れて届いた古い送信で戻さない
     var canceled = !!sale.canceledAt || (!!known && known[0].status === CANCELED);
     var status = canceled ? CANCELED : ACTIVE;
-    if (!lineRows[sale.id]) newLines = newLines.concat(toLines(sale, status));
+    if (!lineRows[sale.id]) newLines = newLines.concat(toLines(sale, item.event, status));
     else if (canceled) markCanceled(lineSheet, lineRows[sale.id], LINES_STATUS);
-    if (!known) newSales.push(toSale(sale, status));
+    if (!known) newSales.push(toSale(sale, item.event, status));
     else if (canceled && known[0].status !== CANCELED) {
       markCanceled(saleSheet, known, SALES_STATUS);
       saleSheet.getRange(known[0].row, SALES_STATUS + 1).setValues([[time(sale.canceledAt)]]);
+      saleSheet.getRange(known[0].row, SALES_DATA).setValues([[JSON.stringify(sale)]]);
     }
     return { id: sale.id, canceled: canceled };
   });
@@ -103,6 +203,7 @@ function saveSales(sales) {
   // 明細を先に書く。途中で止まっても、会計がなければ端末が送り直す
   append(lineSheet, newLines);
   append(saleSheet, newSales);
+  PropertiesService.getScriptProperties().setProperty('LAST_SYNC', new Date().toISOString());
   return results;
 }
 
@@ -125,20 +226,94 @@ function markCanceled(sheet, rows, statusColumn) {
   });
 }
 
-function append(sheet, rows) {
-  if (rows.length > 0) sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
-}
-
-function toSale(sale, status) {
+function toSale(sale, event, status) {
   var summary = sale.lines.map(function (line) { return line.name + '×' + line.qty; }).join('、');
-  return [text(sale.id), text(sale.event), time(sale.at), sale.total, sale.received, sale.change, status, time(sale.canceledAt), text(summary), time(new Date())];
+  return [text(sale.id), text(event), time(sale.at), sale.total, sale.received, sale.change, status, time(sale.canceledAt), text(summary), time(new Date()), JSON.stringify(sale)];
 }
 
-function toLines(sale, status) {
+function toLines(sale, event, status) {
   return sale.lines.map(function (line) {
     var parts = line.components.map(function (part) { return part.name + '×' + part.qty; }).join('、');
-    return [text(sale.id), text(sale.event), time(sale.at), text(line.name), KINDS[line.kind] || text(line.kind), line.unitPrice, line.qty, line.unitPrice * line.qty, text(parts), status];
+    return [text(sale.id), text(event), time(sale.at), text(line.name), KINDS[line.kind] || text(line.kind), line.unitPrice, line.qty, line.unitPrice * line.qty, text(parts), status];
   });
+}
+
+// ---- 頒布物 ----
+
+/** 値の検査はアプリ側で行う。ここでは空のIDだけを埋めて返す。 */
+function readCatalog() {
+  var events = tableRows(sheetOf('イベント'), EVENTS_HEAD.length, 1);
+  var items = tableRows(sheetOf('頒布物'), ITEMS_HEAD.length, 2);
+  fillIds(sheetOf('イベント'), events, 1);
+  fillIds(sheetOf('頒布物'), items, 2);
+  var covers = [];
+  var files = DriveApp.getFolderById(idFrom(COVER_FOLDER_URL, '表紙フォルダ')).getFiles();
+  while (files.hasNext()) {
+    var file = files.next();
+    if (/^image\//.test(file.getMimeType())) covers.push({ id: file.getId(), name: file.getName(), updated: file.getLastUpdated().toISOString() });
+  }
+  return {
+    events: events.map(function (r) { return { row: r.row, id: r.cells[0], name: r.cells[1], date: r.cells[2] }; }),
+    items: items.map(function (r) {
+      var c = r.cells;
+      return { row: r.row, id: c[0], event: c[1], name: c[2], kind: c[3], price: c[4], broughtIn: c[5], sellable: c[6], parts: c[7], cover: c[8] };
+    }),
+    covers: covers,
+  };
+}
+
+/** 名前の列が空の行を除いて、文字列として読む。 */
+function tableRows(sheet, width, nameIndex) {
+  var count = sheet.getLastRow() - 1;
+  if (count < 1) return [];
+  return sheet.getRange(2, 1, count, width).getValues().map(function (values, index) {
+    return { row: index + 2, cells: values.map(cell) };
+  }).filter(function (item) { return item.cells[nameIndex] !== ''; });
+}
+
+function cell(value) {
+  if (Object.prototype.toString.call(value) === '[object Date]') return Utilities.formatDate(value, 'Asia/Tokyo', 'yyyy-MM-dd');
+  return String(value == null ? '' : value).trim();
+}
+
+/** 同じ名前の行には同じIDを付ける。 */
+function fillIds(sheet, rows, nameIndex) {
+  var known = {};
+  rows.forEach(function (item) {
+    if (item.cells[0] && !known['n:' + item.cells[nameIndex]]) known['n:' + item.cells[nameIndex]] = item.cells[0];
+  });
+  rows.forEach(function (item) {
+    if (item.cells[0]) return;
+    var name = 'n:' + item.cells[nameIndex];
+    known[name] = known[name] || 'p-' + Utilities.getUuid();
+    item.cells[0] = known[name];
+    sheet.getRange(item.row, 1).setValues([[item.cells[0]]]);
+  });
+}
+
+/** 「表紙」フォルダの中の画像だけを返す。 */
+function readCover(request) {
+  var files = DriveApp.getFolderById(idFrom(COVER_FOLDER_URL, '表紙フォルダ')).getFiles();
+  while (files.hasNext()) {
+    var file = files.next();
+    if (file.getId() !== request.id) continue;
+    if (!/^image\//.test(file.getMimeType())) break;
+    if (file.getSize() > 15 * 1024 * 1024) throw new Error('画像が大きすぎます（15MBまで）');
+    return { type: file.getMimeType(), base64: Utilities.base64Encode(file.getBlob().getBytes()) };
+  }
+  throw new Error('表紙の画像が見つかりません');
+}
+
+// ---- 共通 ----
+
+function sheetOf(name) {
+  var sheet = openBook().getSheetByName(name);
+  if (!sheet) throw new Error('「' + name + '」シートがありません。setupを実行してください');
+  return sheet;
+}
+
+function append(sheet, rows) {
+  if (rows.length > 0) sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
 }
 
 function time(value) {

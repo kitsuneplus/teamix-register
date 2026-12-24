@@ -1,38 +1,24 @@
 import { useState, type FormEvent } from 'react'
 import type { AppData } from '../db/db'
 import type { Product, ProductKind } from '../domain/types'
+import { shrinkImage } from '../image'
 import { newId, type Store } from '../store'
 import { Cover, KIND_LABEL, Modal, parseCount, useAsk } from './common'
-
-const MAX_IMAGE_SIDE = 640
-
-async function shrinkImage(file: File): Promise<string> {
-  const bitmap = await createImageBitmap(file)
-  const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(bitmap.width, bitmap.height))
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.max(1, Math.round(bitmap.width * scale))
-  canvas.height = Math.max(1, Math.round(bitmap.height * scale))
-  const g = canvas.getContext('2d')!
-  g.fillStyle = '#fff'
-  g.fillRect(0, 0, canvas.width, canvas.height)
-  g.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-  bitmap.close()
-  return canvas.toDataURL('image/jpeg', 0.85)
-}
 
 export function Products({ store, data }: { store: Store; data: AppData }) {
   const [editing, setEditing] = useState<Product | null>(null)
   const create = () => setEditing({ id: newId(), name: '', kind: 'single', components: [], hidden: false, createdAt: new Date().toISOString() })
   return (
     <div className="page">
-      <div className="page-head"><h1>商品</h1><button type="button" className="primary" onClick={create}>商品を追加</button></div>
-      {data.products.length === 0 && <p className="hint">商品を追加すると、どのイベントでも使い回せます。</p>}
+      <div className="page-head"><h1>商品</h1>{!data.syncConfig && <button type="button" className="primary" onClick={create}>商品を追加</button>}</div>
+      {data.syncConfig && <p className="hint">接続中は、共有シートの「頒布物」で編集して「同期する」を押します。</p>}
+      {data.products.length === 0 && !data.syncConfig && <p className="hint">商品を追加すると、どのイベントでも使い回せます。</p>}
       <ul className="cards">
         {data.products.map((p) => (
           <li key={p.id} className={p.hidden ? 'canceled' : ''}>
             <span className="thumb"><Cover product={p} /></span>
             <div className="card-main"><strong>{p.name}</strong><p className="sub">{KIND_LABEL[p.kind]}{p.hidden && '、非表示'}</p></div>
-            <button type="button" onClick={() => setEditing(p)}>編集</button>
+            {!data.syncConfig && <button type="button" onClick={() => setEditing(p)}>編集</button>}
           </li>
         ))}
       </ul>
@@ -80,6 +66,13 @@ function ProductForm({ store, data, initial, onClose }: { store: Store; data: Ap
         if (qty > 0) components.push({ productId: p.id, qty })
       }
       if (components.length === 0) return setMessage('セットに入れる商品の数を入力してください。')
+    }
+    if (draft.kind === 'sharedSet') {
+      for (const event of data.events.filter((x) => !x.hidden)) {
+        const has = (id: string) => data.eventItems.some((i) => i.eventId === event.id && i.productId === id)
+        const missing = has(initial.id) && components.find((c) => !has(c.productId))
+        if (missing) return setMessage(`先にイベント「${event.name}」へ「${data.products.find((p) => p.id === missing.productId)?.name}」の搬入数を登録してください。`)
+      }
     }
     if (await store.saveProduct({ ...draft, name, components })) onClose()
   }

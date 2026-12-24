@@ -33,6 +33,23 @@ const shape = (fields: Record<string, Check>): Check => (v) =>
 const isImage: Check = (v) => typeof v === 'string' && v.startsWith('data:image/')
 const isDate: Check = (v) => typeof v === 'string' && !Number.isNaN(Date.parse(v))
 
+const isSaleShape = shape({
+  id: str, eventId: str, at: isDate, total: count, received: count, change: count, canceledAt: optional(isDate),
+  lines: list(shape({
+    productId: str, name: str, kind, unitPrice: count, qty: positive,
+    components: list(shape({ productId: str, name: str, qty: positive })),
+  })),
+})
+
+/** 型に加えて、明細、合計、預かり、釣り銭のつじつまも確かめる。 */
+export const isSale: Check = (v) => {
+  if (!isSaleShape(v)) return false
+  const sale = v as Sale
+  return sale.lines.length > 0
+    && sale.total === sale.lines.reduce((sum, l) => sum + l.unitPrice * l.qty, 0)
+    && sale.change === sale.received - sale.total
+}
+
 const isBackupBody = shape({
   exportedAt: str,
   products: list(shape({
@@ -41,13 +58,7 @@ const isBackupBody = shape({
   })),
   events: list(shape({ id: str, name: str, date: str, showStock: bool, hidden: bool })),
   eventItems: list(shape({ eventId: str, productId: str, price: count, broughtIn: count, sellable: bool })),
-  sales: list(shape({
-    id: str, eventId: str, at: isDate, total: count, received: count, change: count, canceledAt: optional(str),
-    lines: list(shape({
-      productId: str, name: str, kind, unitPrice: count, qty: positive,
-      components: list(shape({ productId: str, name: str, qty: positive })),
-    })),
-  })),
+  sales: list(isSale),
 })
 
 export function parseBackup(text: string): Backup {
@@ -61,7 +72,13 @@ export function parseBackup(text: string): Backup {
   if (head?.app !== APP || !positive(head.version)) throw new Error('TeaMIX Registerのバックアップではありません')
   if (head.version! > VERSION) throw new Error('新しい版のアプリで作られたファイルです。アプリを更新してください')
   if (!isBackupBody(data)) throw new Error('バックアップの内容が壊れています')
-  return data as Backup
+  const backup = data as Backup
+  const unique = (ids: string[]) => new Set(ids).size === ids.length
+  if (![
+    backup.products.map((p) => p.id), backup.events.map((e) => e.id), backup.sales.map((s) => s.id),
+    backup.eventItems.map((i) => JSON.stringify([i.eventId, i.productId])),
+  ].every(unique)) throw new Error('バックアップの内容に重複があります')
+  return backup
 }
 
 export const restoreBackup = (db: Db, backup: Backup): Promise<void> => replaceAll(db, backup)

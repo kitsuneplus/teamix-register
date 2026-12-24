@@ -15,21 +15,22 @@ export function Events({ store, data }: { store: Store; data: AppData }) {
   }
   return (
     <div className="page">
-      <div className="page-head"><h1>イベント</h1><button type="button" className="primary" onClick={create}>イベントを追加</button></div>
-      {data.events.length === 0 && <p className="hint">イベントを追加して、売る商品と価格、搬入数を登録します。</p>}
+      <div className="page-head"><h1>イベント</h1>{!data.syncConfig && <button type="button" className="primary" onClick={create}>イベントを追加</button>}</div>
+      {data.syncConfig && <p className="hint">接続中は、共有シートの「イベント」と「頒布物」で編集して「同期する」を押します。</p>}
+      {data.events.length === 0 && !data.syncConfig && <p className="hint">イベントを追加して、売る商品と価格、搬入数を登録します。</p>}
       <ul className="cards">
         {data.events.map((e) => {
           const active = e.id === data.currentEventId
           return (
             <li key={e.id} className={e.hidden ? 'canceled' : ''}>
               <div className="card-main">
-                <strong>{e.name}</strong> {active && <span className="tag">レジで使用中</span>}
+                <strong>{e.name}</strong> {active && <span className="tag">{data.syncConfig?.role === 'viewer' ? '表示中' : 'レジで使用中'}</span>}
                 <p className="sub">{e.date}{e.hidden && '、非表示'}</p>
                 <label className="check"><input type="checkbox" checked={e.showStock} onChange={(ev) => store.setShowStock(e, ev.target.checked)} />レジに残数を表示</label>
               </div>
               <div className="card-actions">
-                {!active && !e.hidden && <button type="button" onClick={() => select(e)}>レジで使う</button>}
-                <button type="button" onClick={() => setEditing(e)}>編集</button>
+                {!active && !e.hidden && <button type="button" onClick={() => select(e)}>{data.syncConfig?.role === 'viewer' ? '状況を見る' : 'レジで使う'}</button>}
+                {!data.syncConfig && <button type="button" onClick={() => setEditing(e)}>編集</button>}
               </div>
             </li>
           )

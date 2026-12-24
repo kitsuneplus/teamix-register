@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react'
 import { useRegisterSW } from 'virtual:pwa-register/react'
 import logo from './assets/logo-navy.png'
-import { unsavedSales, useStore } from './store'
+import { canSell, unsavedSales, useStore } from './store'
 import { AskProvider } from './ui/common'
 import { Events } from './ui/Events'
 import { Products } from './ui/Products'
 import { Register } from './ui/Register'
 import { Sales } from './ui/Sales'
 import { Settings } from './ui/Settings'
-import { syncLabel } from './ui/SheetSync'
+import { DutyPanel, ReviewModal, Status, syncLabel } from './ui/SheetSync'
 
 const TABS = [['register', 'レジ'], ['sales', '売上'], ['products', '商品'], ['events', 'イベント'], ['settings', '設定']] as const
 type Tab = (typeof TABS)[number][0]
@@ -24,7 +24,8 @@ export function App() {
 
   const event = data?.events.find((e) => e.id === data.currentEventId)
   const [label, detail] = syncLabel(store)
-  const alerts = data ? unsavedSales(data) : 0
+  const viewer = data?.syncConfig?.role === 'viewer'
+  const alerts = data && !viewer && !(data.syncConfig && store.pending === 0) ? unsavedSales(data) : 0
 
   return (
     <AskProvider>
@@ -41,6 +42,9 @@ export function App() {
             : tab === 'products' ? <Products store={store} data={data} />
             : tab === 'events' ? <Events store={store} data={data} />
             : tab === 'settings' ? <Settings store={store} data={data} updateReady={updateReady} applyUpdate={() => updateServiceWorker(true)} />
+            : viewer && event ? <Status store={store} data={data} event={event} />
+            : viewer ? <p className="empty">{store.sync.error ?? '共有シートを読み込んでいます'}</p>
+            : !canSell(data) ? <DutyPanel store={store} data={data} />
             : event ? <Register key={event.id} store={store} data={data} event={event} />
             : (
               <div className="empty">
@@ -52,11 +56,12 @@ export function App() {
         <nav className="tabs" aria-label="画面の切替">
           {TABS.map(([id, label]) => (
             <button key={id} type="button" aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}>
-              {label}
+              {id === 'register' && viewer ? '状況' : label}
               {id === 'settings' && (alerts > 0 || updateReady) && <span className="dot" role="img" aria-label="バックアップまたは更新があります" />}
             </button>
           ))}
         </nav>
+        <ReviewModal key={store.review?.kind} store={store} />
       </div>
     </AskProvider>
   )

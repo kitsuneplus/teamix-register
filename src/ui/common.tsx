@@ -12,11 +12,7 @@ export const KIND_LABEL: Record<ProductKind, string> = {
   independentSet: 'セット（袋詰め済み）',
 }
 
-/** 全角数字も受け付ける。0以上の整数でなければnull。 */
-export function parseCount(text: string): number | null {
-  const normalized = text.normalize('NFKC').replaceAll(',', '').trim()
-  return /^\d{1,7}$/.test(normalized) ? Number(normalized) : null
-}
+export { parseCount } from '../domain/number'
 
 export function Cover({ product }: { product: Pick<Product, 'name' | 'image'> }) {
   return product.image

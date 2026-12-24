@@ -13,6 +13,8 @@ export interface Product {
   components: Component[]
   /** 縮小済みの表紙画像（data URL）。 */
   image?: string
+  /** Driveから読んだ表紙の版（ファイルID:更新日時）。 */
+  coverKey?: string
   hidden: boolean
   createdAt: string
 }

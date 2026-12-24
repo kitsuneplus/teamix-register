@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { availableToAdd, buildSale, cartTotal, changeFor, pruneCart } from '../domain/calc'
 import type { CartQty, EventInfo, Sale, SaleContext } from '../domain/types'
 import type { AppData } from '../db/db'
@@ -13,12 +13,21 @@ export function Register({ store, data, event }: { store: Store; data: AppData; 
   const [done, setDone] = useState<Sale | null>(null)
   const [busy, setBusy] = useState(false)
   const saving = useRef(false)
+  const [adjusted, setAdjusted] = useState(false)
 
   const ctx: SaleContext = { eventId: event.id, products: data.products, items: data.eventItems, sales: data.sales }
   const saved = data.cart?.eventId === event.id ? data.cart : undefined
   const cart = pruneCart(ctx, saved?.qty ?? {})
   const lines = Object.entries(cart)
   const total = cartTotal(ctx, cart)
+
+  // 在庫や販売設定の変更で減らした数量は、保存中のカートにも反映して知らせる（後で勝手に戻らないように）
+  const stale = !!saved && JSON.stringify(cart) !== JSON.stringify(saved.qty)
+  useEffect(() => {
+    if (!stale || saving.current) return
+    store.setCart(event.id, cart)
+    setAdjusted(true)
+  }, [stale])
   const tiles = data.products.flatMap((product) => {
     const item = data.eventItems.find((i) => i.eventId === event.id && i.productId === product.id)
     return item?.sellable ? [{ product, item }] : []
@@ -29,6 +38,7 @@ export function Register({ store, data, event }: { store: Store; data: AppData; 
     const next: CartQty = { ...cart, [productId]: (cart[productId] ?? 0) + diff }
     if (next[productId]! <= 0) delete next[productId]
     setDone(null)
+    setAdjusted(false)
     store.setCart(event.id, next)
   }
 
@@ -42,6 +52,9 @@ export function Register({ store, data, event }: { store: Store; data: AppData; 
         setDone(sale)
         setCashOpen(false)
       }
+    } catch (e) {
+      setCashOpen(false)
+      store.showError(`会計は保存されていません。${e instanceof Error ? e.message : String(e)}`)
     } finally {
       saving.current = false
       setBusy(false)
@@ -81,6 +94,7 @@ export function Register({ store, data, event }: { store: Store; data: AppData; 
           </div>
         ) : (
           <>
+            {adjusted && <p className="message" role="alert">在庫や販売設定が変わったため、数量を減らしました。内容を確認してください。</p>}
             <ul className="lines">
               {lines.length === 0 && <li className="hint">表紙をタップして商品を追加</li>}
               {lines.map(([id, qty]) => {

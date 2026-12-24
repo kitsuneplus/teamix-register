@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { AppData } from '../db/db'
 import { eventSummary, workTotals, yearTotals } from '../domain/calc'
-import type { Store } from '../store'
+import { canSell, type Store } from '../store'
 import { formatTime, useAsk, yen } from './common'
 import { SyncButton } from './SheetSync'
 
@@ -49,7 +49,7 @@ export function Sales({ store, data }: { store: Store; data: AppData }) {
               <p>{s.lines.map((l) => `${l.name}×${l.qty}`).join('、')}</p>
               <p className="sub">預かり {yen(s.received)}、釣り銭 {yen(s.change)}</p>
             </div>
-            {s.canceledAt ? <span className="tag">取消済み</span> : <button type="button" onClick={() => cancel(s.id, s.total)}>取消</button>}
+            {s.canceledAt ? <span className="tag">取消済み</span> : canSell(data) && <button type="button" onClick={() => cancel(s.id, s.total)}>取消</button>}
           </li>
         ))}
       </ul>
