@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import type { AppData } from '../db/db'
 import { eventSummary, remaining } from '../domain/calc'
 import type { EventInfo } from '../domain/types'
-import type { Store } from '../store'
+import { holdsDuty, type Store } from '../store'
 import { parseConnectCode } from '../sync/sync'
 import { formatTime, Modal, useAsk, yen } from './common'
 
@@ -140,7 +140,7 @@ export function SheetSync({ store }: { store: Store }) {
         <>
           <p>{config.name}さん（{config.role === 'viewer' ? '閲覧' : '会計'}）として接続中</p>
           <SyncButton store={store} />
-          {config.onDuty && <button type="button" className="wide" disabled={store.busy} onClick={store.endRegister}>会計を終える</button>}
+          {holdsDuty(store.data!) && <button type="button" className="wide" disabled={store.busy} onClick={store.endRegister}>会計を終える</button>}
           <button type="button" className="danger wide" disabled={store.busy} onClick={disconnect}>接続を解除</button>
         </>
       ) : (

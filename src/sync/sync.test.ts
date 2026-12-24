@@ -22,6 +22,10 @@ describe('送信', () => {
     const f = good({ results: [{ id: '1', canceled: false }, { id: '2', canceled: false }, { id: '3', canceled: true }] })
     expect((await sendSales(config, [sale('1'), sale('2', 't'), sale('3', 't'), sale('4')], [], f)).confirmed).toEqual({ 1: 'active', 3: 't' })
   })
+  it('内容が食い違う会計は、送信済みにしない', async () => {
+    const f = good({ results: [{ id: '1', canceled: false, conflict: true }] })
+    expect((await sendSales(config, [sale('1')], [], f)).confirmed).toEqual({})
+  })
   it('キーは本文だけに入れ、事前確認の要らない形式で送る', async () => {
     const f = good({ results: [] })
     await sendSales(config, [sale('1')], [{ id: 'e', name: 'C109', date: '', showStock: true, hidden: false }], f)

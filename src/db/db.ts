@@ -9,7 +9,7 @@ interface Schema extends DBSchema {
   events: { key: string; value: EventInfo }
   eventItems: { key: [string, string]; value: EventItem }
   sales: { key: string; value: Sale }
-  /** cart / currentEventId / lastBackupAt / syncConfig / synced / shared */
+  /** cart / currentEventId / lastBackupAt / syncConfig / synced / shared / book（最後につないだ共有シート） */
   meta: { key: string; value: unknown }
 }
 
@@ -74,6 +74,17 @@ export class SaleError extends Error {
   constructor(message: string, readonly newId = false) { super(message) }
 }
 
+/** 共有中は、会計担当の端末だけが売上を変えられる。画面の表示が古くても、保存の直前に確かめる。 */
+function assertOnDuty(config: unknown): void {
+  if (config && !(config as SyncConfig).onDuty) throw new SaleError('この端末は会計担当ではなくなりました')
+}
+
+/** 通信中に接続先が変わっていたら、古い接続の結果を保存しない。 */
+function assertSame(now: unknown, config: SyncConfig): void {
+  const c = now as SyncConfig | undefined
+  if (c?.url !== config.url || c.key !== config.key || c.device !== config.device) throw new Error('接続先が変わりました')
+}
+
 const contentOf = (sale: Sale) => JSON.stringify([sale.eventId, sale.total, sale.received, sale.lines])
 
 /**
@@ -89,6 +100,7 @@ export async function saveSale(db: Db, sale: Sale): Promise<void> {
     if (saved) {
       if (contentOf(saved) !== contentOf(sale)) throw new SaleError('この会計は、別の画面ですでに確定されています。売上を確認してから、もう一度確定してください', true)
     } else {
+      assertOnDuty(await tx.objectStore('meta').get('syncConfig'))
       const [products, items, sales] = await Promise.all([tx.objectStore('products').getAll(), tx.objectStore('eventItems').getAll(), store.getAll()])
       const cart = Object.fromEntries(sale.lines.map((l) => [l.productId, l.qty]))
       const latest = buildSale({ eventId: sale.eventId, products, items, sales }, cart, Number.MAX_SAFE_INTEGER, sale.id, sale.at)
@@ -106,9 +118,11 @@ export async function saveSale(db: Db, sale: Sale): Promise<void> {
 }
 
 export async function cancelSale(db: Db, id: string, at: string): Promise<void> {
-  const tx = db.transaction('sales', 'readwrite', { durability: 'strict' })
-  const sale = await tx.store.get(id)
-  if (sale && !sale.canceledAt) await tx.store.put({ ...sale, canceledAt: at })
+  const tx = db.transaction(['sales', 'meta'], 'readwrite', { durability: 'strict' })
+  assertOnDuty(await tx.objectStore('meta').get('syncConfig'))
+  const store = tx.objectStore('sales')
+  const sale = await store.get(id)
+  if (sale && !sale.canceledAt) await store.put({ ...sale, canceledAt: at })
   await tx.done
 }
 
@@ -130,39 +144,51 @@ export async function replaceAll(db: Db, next: Contents): Promise<void> {
   const tx = db.transaction(names, 'readwrite', { durability: 'strict' })
   const meta = tx.objectStore('meta')
   const syncConfig = (await meta.get('syncConfig')) as SyncConfig | undefined
+  const book = await meta.get('book')
   await Promise.all([
     ...names.map((name) => tx.objectStore(name).clear()),
     ...next.products.map((v) => tx.objectStore('products').add(v)),
     ...next.events.map((v) => tx.objectStore('events').add(v)),
     ...next.eventItems.map((v) => tx.objectStore('eventItems').add(v)),
     ...next.sales.map((v) => tx.objectStore('sales').add(v)),
-    ...(syncConfig ? [meta.put({ ...syncConfig, onDuty: false }, 'syncConfig')] : []),
+    ...(syncConfig ? [meta.put({ ...syncConfig, onDuty: false }, 'syncConfig'), meta.put(book, 'book')] : []),
     tx.done,
   ])
 }
 
 export const clearAll = (db: Db) => replaceAll(db, { products: [], events: [], eventItems: [], sales: [] })
 
-/** 接続先を保存する。会計は改めてすべて送る（シート側で重複を防ぐ）。 */
+/** 接続先を保存する。会計は改めてすべて送る（シート側で重複を防ぐ）。会計の記録を消したり、別のシートへ混ぜたりする接続は断る。 */
 export async function setSyncConfig(db: Db, config: SyncConfig | undefined): Promise<void> {
-  const tx = db.transaction('meta', 'readwrite')
-  if (config) await tx.store.put(config, 'syncConfig')
-  else await tx.store.delete('syncConfig')
-  await tx.store.delete('synced')
-  await tx.store.delete('shared')
+  const tx = db.transaction(['sales', 'meta'], 'readwrite')
+  const meta = tx.objectStore('meta')
+  if (config) {
+    const book = await meta.get('book')
+    if (await tx.objectStore('sales').count() > 0) {
+      const how = '使うには、バックアップを書き出してから全データを削除してください'
+      if (config.role === 'viewer') throw new Error(`この端末には会計の記録があります。閲覧で${how}`)
+      if (book && book !== config.book) throw new Error(`この端末には、別の共有シートの会計が残っています。この接続コードを${how}`)
+    }
+    await meta.put(config, 'syncConfig')
+    await meta.put(config.book, 'book')
+  } else await meta.delete('syncConfig')
+  await meta.delete('synced')
+  await meta.delete('shared')
   await tx.done
 }
 
-export async function patchSyncConfig(db: Db, patch: Partial<SyncConfig>): Promise<void> {
+export async function patchSyncConfig(db: Db, config: SyncConfig, patch: Partial<SyncConfig>): Promise<void> {
   const tx = db.transaction('meta', 'readwrite')
-  const config = (await tx.store.get('syncConfig')) as SyncConfig | undefined
-  if (config) await tx.store.put({ ...config, ...patch }, 'syncConfig')
+  const now = await tx.store.get('syncConfig')
+  assertSame(now, config)
+  await tx.store.put({ ...(now as SyncConfig), ...patch }, 'syncConfig')
   await tx.done
 }
 
 /** シートの売上を取り込む。端末だけにある会計と、端末での取消は残す。 */
-export async function mergeSales(db: Db, sales: Sale[]): Promise<void> {
+export async function mergeSales(db: Db, config: SyncConfig, sales: Sale[]): Promise<void> {
   const tx = db.transaction(['sales', 'meta'], 'readwrite', { durability: 'strict' })
+  assertSame(await tx.objectStore('meta').get('syncConfig'), config)
   const store = tx.objectStore('sales')
   const synced = { ...((await tx.objectStore('meta').get('synced')) as Synced | undefined) }
   for (const sale of sales) {
@@ -175,15 +201,20 @@ export async function mergeSales(db: Db, sales: Sale[]): Promise<void> {
 }
 
 /** 閲覧用。端末の売上をシートの内容に置き換える。 */
-export async function replaceSales(db: Db, sales: Sale[]): Promise<void> {
-  const tx = db.transaction('sales', 'readwrite')
-  await Promise.all([tx.store.clear(), ...sales.map((s) => tx.store.put(s)), tx.done])
+export async function replaceSales(db: Db, config: SyncConfig, sales: Sale[]): Promise<void> {
+  const tx = db.transaction(['sales', 'meta'], 'readwrite')
+  assertSame(await tx.objectStore('meta').get('syncConfig'), config)
+  const store = tx.objectStore('sales')
+  await Promise.all([store.clear(), ...sales.map((s) => store.put(s)), tx.done])
 }
 
 /** 商品とイベントだけを置き換える。売上には触れない。 */
-export async function replaceCatalog(db: Db, next: Catalog): Promise<void> {
+export async function replaceCatalog(db: Db, config: SyncConfig, next: Catalog): Promise<void> {
   const tx = db.transaction(['products', 'events', 'eventItems', 'meta'], 'readwrite', { durability: 'strict' })
   const meta = tx.objectStore('meta')
+  const now = await meta.get('syncConfig')
+  assertSame(now, config)
+  if ((now as SyncConfig).onDuty && await meta.get('cart')) throw new Error('会計の入力中は反映できません。会計を終えてから、もう一度同期してください')
   const eventId = await meta.get('currentEventId')
   const shown = next.events.filter((e) => !e.hidden).sort((a, b) => b.date.localeCompare(a.date))
   await Promise.all([

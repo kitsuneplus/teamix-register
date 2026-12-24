@@ -78,6 +78,10 @@ export function parseBackup(text: string): Backup {
     backup.products.map((p) => p.id), backup.events.map((e) => e.id), backup.sales.map((s) => s.id),
     backup.eventItems.map((i) => JSON.stringify([i.eventId, i.productId])),
   ].every(unique)) throw new Error('バックアップの内容に重複があります')
+  // 一覧から外れた商品（hidden）と過去の会計は、集計用の控えなので参照先がなくてもよい
+  const has = (id: string) => backup.products.some((p) => p.id === id)
+  if (!backup.eventItems.every((i) => has(i.productId) && backup.events.some((e) => e.id === i.eventId))
+    || !backup.products.every((p) => p.hidden || p.components.every((c) => has(c.productId)))) throw new Error('バックアップの商品かイベントが不足しています')
   return backup
 }
 

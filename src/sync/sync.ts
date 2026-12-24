@@ -14,11 +14,14 @@ export interface SyncConfig {
   device: string
   /** この端末が会計担当か。圏外でも会計を続けられるよう端末に控える。 */
   onDuty: boolean
+  /** 共有シートを見分けるID。 */
+  book?: string
 }
 
 export interface SharedInfo {
   holder: { name: string; device: string; since: string } | null
   lastSyncAt: string | null
+  book?: string
 }
 
 /** 会計ID → シートで確認できた状態（'active' または取消日時）。 */
@@ -85,20 +88,20 @@ function checkedSales(sales: unknown): Sale[] {
   return sales as Sale[]
 }
 
-export const hello = async (target: Target, fetcher: typeof fetch = fetch) => (await call(target, 'hello', {}, fetcher)).member
+export const hello = async (target: Target, fetcher: typeof fetch = fetch) => call<object>(target, 'hello', {}, fetcher)
 
 /** 会計を送る。confirmedは、シートで状態の一致を確認できたものだけ。 */
 export async function sendSales(
   config: Target, sales: Sale[], events: EventInfo[], fetcher: typeof fetch = fetch,
 ): Promise<{ confirmed: Synced; info: SharedInfo }> {
-  const { results, info } = await call<{ results: { id: string; canceled: boolean }[] }>(config, 'sync', {
+  const { results, info } = await call<{ results: { id: string; canceled: boolean; conflict?: boolean }[] }>(config, 'sync', {
     sales: sales.map((sale) => ({ event: events.find((e) => e.id === sale.eventId)?.name ?? '（不明）', sale })),
   }, fetcher)
   if (!Array.isArray(results)) throw new Error('正しい応答がありません')
   const confirmed: Synced = {}
   for (const sale of sales) {
     const result = results.find((r) => r.id === sale.id)
-    if (result && result.canceled === !!sale.canceledAt) confirmed[sale.id] = stateOf(sale)
+    if (result && !result.conflict && result.canceled === !!sale.canceledAt) confirmed[sale.id] = stateOf(sale)
   }
   return { confirmed, info }
 }

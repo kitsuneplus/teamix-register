@@ -75,6 +75,32 @@ describe('売上', () => {
     expect(column('会計', 0)).toHaveLength(1)
     expect(column('明細', 0)).toHaveLength(2)
   })
+  it('取消の途中で止まっても、再送でデータまで取消になる', () => {
+    send(sale('s1'))
+    const canceledAt = '2026-12-29T04:00:00.000Z'
+    gas.sheets['会計']!.failNextWrite = true
+    expect(send(sale('s1', { canceledAt })).ok).toBe(false)
+    // 状態の列だけが書けて止まった行も直す
+    gas.sheets['会計']!.rows[1]![6] = '取消済み'
+    expect(send(sale('s1', { canceledAt })).data.results).toEqual([{ id: 's1', canceled: true }])
+    expect(gas.post('店主', 'pull').data.sales[0].canceledAt).toBe(canceledAt)
+    expect(column('明細', 9)).toEqual(['取消済み', '取消済み'])
+  })
+  it('同じ会計IDで内容が違えば、記録を変えずに知らせる', () => {
+    send(sale('s1'))
+    expect(send(sale('s1', { received: 5000, change: 3100 })).data.results).toEqual([{ id: 's1', canceled: false, conflict: true }])
+    expect(gas.post('店主', 'pull').data.sales).toEqual([sale('s1').sale])
+  })
+  it('重複や、つじつまの合わない会計が混ざっていれば何も書かない', () => {
+    const line = sale('x').sale.lines[0]!
+    for (const over of [{ lines: [] }, { total: 1 }, { change: 0 }, { at: 'x' }, { canceledAt: 'x' }, { total: '1900' }, { lines: [{ ...line, qty: 0 }] }, { lines: [{ ...line, unitPrice: '=1' }] }]) {
+      expect(send(sale('ok'), sale('s1', over)).ok).toBe(false)
+    }
+    expect(send(sale('s1'), sale('s1')).ok).toBe(false)
+    expect(send({}).ok).toBe(false)
+    expect(gas.sheets['会計']!.rows).toHaveLength(1)
+    expect(gas.sheets['明細']!.rows).toHaveLength(1)
+  })
   it('数式に見える名前を文字として書く', () => {
     send(sale('s1', {}, '=X()'))
     expect(column('会計', 1)).toEqual(["'=X()"])
@@ -93,6 +119,12 @@ describe('会計担当', () => {
     expect(gas.post('交代', 'start', { device: 'd2' }).data.held).toBe(true)
     gas.post('店主', 'end', { device: 'd1' })
     expect(gas.post('交代', 'start', { device: 'd2' }).data).toMatchObject({ held: false, sales: [{ id: 's1' }] })
+  })
+  it('売上を読めないときは、担当にしない', () => {
+    send(sale('s1'))
+    gas.sheets['会計']!.rows[1]![10] = '{'
+    expect(gas.post('店主', 'start', { device: 'd1' }).ok).toBe(false)
+    expect(gas.post('店主', 'hello').data.info.holder).toBeNull()
   })
   it('強制的に引き継いだ後も、前の端末の会計を受け取る', () => {
     gas.post('店主', 'start', { device: 'd1' })

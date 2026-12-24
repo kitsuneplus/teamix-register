@@ -143,19 +143,21 @@ function findMember(key) {
 
 // ---- 会計担当 ----
 
-/** { holder: { name, device, since } | null, lastSyncAt: string | null } */
+/** { holder: { name, device, since } | null, lastSyncAt: string | null, book: string }。bookは共有シートを見分けるID。 */
 function readInfo() {
   var properties = PropertiesService.getScriptProperties();
-  return { holder: JSON.parse(properties.getProperty('HOLDER') || 'null'), lastSyncAt: properties.getProperty('LAST_SYNC') || null };
+  return { holder: JSON.parse(properties.getProperty('HOLDER') || 'null'), lastSyncAt: properties.getProperty('LAST_SYNC') || null, book: idFrom(SHEET_URL, 'スプレッドシート') };
 }
 
 function startDuty(request, member) {
   if (!request.device) throw new Error('端末の情報がありません');
   var holder = readInfo().holder;
   if (holder && holder.device !== request.device && !request.force) return { held: true };
+  // 売上を読めることを確かめてから担当にする
+  var sales = readSales();
   var next = { name: member.name, device: request.device, since: new Date().toISOString() };
   PropertiesService.getScriptProperties().setProperty('HOLDER', JSON.stringify(next));
-  return { held: false, sales: readSales() };
+  return { held: false, sales: sales };
 }
 
 function endDuty(request) {
@@ -176,26 +178,32 @@ function readSales() {
 }
 
 function saveSales(sales) {
-  if (!Array.isArray(sales)) throw new Error('会計の形式が違います');
+  if (!Array.isArray(sales) || !sales.every(function (item) { return item && isSale(item.sale); })) throw new Error('会計の形式が違います');
+  var ids = {};
+  sales.forEach(function (item) {
+    if (ids['s:' + item.sale.id]) throw new Error('同じ会計が重複しています');
+    ids['s:' + item.sale.id] = true;
+  });
   var saleSheet = sheetOf('会計');
   var lineSheet = sheetOf('明細');
-  var saleRows = rowsById(saleSheet, SALES_STATUS);
+  var saleRows = rowsById(saleSheet, SALES_STATUS, SALES_DATA);
   var lineRows = rowsById(lineSheet, LINES_STATUS);
   var newSales = [];
   var newLines = [];
   var results = sales.map(function (item) {
     var sale = item.sale;
     var known = saleRows[sale.id];
+    if (known && contentOf(JSON.parse(known[0].data)) !== contentOf(sale)) return { id: sale.id, canceled: known[0].status === CANCELED, conflict: true };
     // 一度取り消した会計は、遅れて届いた古い送信で戻さない
     var canceled = !!sale.canceledAt || (!!known && known[0].status === CANCELED);
     var status = canceled ? CANCELED : ACTIVE;
     if (!lineRows[sale.id]) newLines = newLines.concat(toLines(sale, item.event, status));
     else if (canceled) markCanceled(lineSheet, lineRows[sale.id], LINES_STATUS);
     if (!known) newSales.push(toSale(sale, item.event, status));
-    else if (canceled && known[0].status !== CANCELED) {
-      markCanceled(saleSheet, known, SALES_STATUS);
-      saleSheet.getRange(known[0].row, SALES_STATUS + 1).setValues([[time(sale.canceledAt)]]);
-      saleSheet.getRange(known[0].row, SALES_DATA).setValues([[JSON.stringify(sale)]]);
+    else if (sale.canceledAt && !(known[0].status === CANCELED && JSON.parse(known[0].data).canceledAt)) {
+      // 状態からデータまでを1回で書き、一部だけ取消になるのを防ぐ
+      var row = toSale(sale, item.event, status).slice(SALES_STATUS - 1);
+      saleSheet.getRange(known[0].row, SALES_STATUS, 1, row.length).setValues([row]);
     }
     return { id: sale.id, canceled: canceled };
   });
@@ -207,15 +215,41 @@ function saveSales(sales) {
   return results;
 }
 
-/** 会計ID → [{ row, status }]。並べ替えられていても行を見つけられる。 */
-function rowsById(sheet, statusColumn) {
+/** アプリのisSaleと同じ検査。1件でも壊れた会計が入ると、全員が売上を読めなくなるため。 */
+function isSale(sale) {
+  function count(n) { return typeof n === 'number' && isFinite(n) && Math.floor(n) === n && n >= 0 && n <= 9007199254740991; }
+  function str(s) { return typeof s === 'string'; }
+  function date(s) { return str(s) && !isNaN(Date.parse(s)); }
+  if (!sale || !str(sale.id) || !sale.id || !str(sale.eventId) || !date(sale.at)) return false;
+  if (sale.canceledAt !== undefined && !date(sale.canceledAt)) return false;
+  if (!count(sale.total) || !count(sale.received) || !count(sale.change) || !Array.isArray(sale.lines) || sale.lines.length === 0) return false;
+  var valid = sale.lines.every(function (line) {
+    return line && str(line.productId) && str(line.name) && Object.prototype.hasOwnProperty.call(KINDS, line.kind)
+      && count(line.unitPrice) && count(line.qty) && line.qty > 0
+      && Array.isArray(line.components) && line.components.every(function (part) {
+        return part && str(part.productId) && str(part.name) && count(part.qty) && part.qty > 0;
+      });
+  });
+  return valid && sale.change === sale.received - sale.total
+    && sale.total === sale.lines.reduce(function (sum, line) { return sum + line.unitPrice * line.qty; }, 0);
+}
+
+/** 取消以外の内容。項目の並び順には左右されない。 */
+function contentOf(sale) {
+  return JSON.stringify([sale.eventId, sale.at, sale.total, sale.received, sale.change, sale.lines.map(function (line) {
+    return [line.productId, line.name, line.kind, line.unitPrice, line.qty, line.components.map(function (part) { return [part.productId, part.name, part.qty]; })];
+  })]);
+}
+
+/** 会計ID → [{ row, status, data }]。並べ替えられていても行を見つけられる。 */
+function rowsById(sheet, statusColumn, dataColumn) {
   var found = {};
   var count = sheet.getLastRow() - 1;
   if (count < 1) return found;
-  sheet.getRange(2, 1, count, statusColumn).getValues().forEach(function (values, index) {
+  sheet.getRange(2, 1, count, dataColumn || statusColumn).getValues().forEach(function (values, index) {
     var id = values[0];
     if (!id) return;
-    (found[id] = found[id] || []).push({ row: index + 2, status: values[statusColumn - 1] });
+    (found[id] = found[id] || []).push({ row: index + 2, status: values[statusColumn - 1], data: dataColumn && values[dataColumn - 1] });
   });
   return found;
 }

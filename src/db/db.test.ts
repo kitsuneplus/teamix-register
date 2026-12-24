@@ -4,7 +4,7 @@ import type { Sale } from '../domain/types'
 import { exportBackup, parseBackup, restoreBackup } from './backup'
 import type { SyncConfig } from '../sync/sync'
 import {
-  cancelSale, clearAll, loadAll, markSynced, mergeSales, openDb, patchSyncConfig, removeSample, replaceCatalog, saveSale, setSyncConfig, type Db,
+  cancelSale, clearAll, loadAll, markSynced, mergeSales, openDb, patchSyncConfig, removeSample, replaceCatalog, replaceSales, saveSale, setSyncConfig, type Db,
 } from './db'
 import { sampleData } from '../sample'
 
@@ -82,21 +82,53 @@ describe('シートとの接続', () => {
     expect(await markSynced(db, config, { s1: 'active' })).toBeNull()
     expect((await loadAll(db)).synced).toEqual({})
   })
+  it('会計担当でなければ、会計も取消も保存しない', async () => {
+    await saveSale(db, sale('s1'))
+    await setSyncConfig(db, offDuty)
+    await expect(saveSale(db, sale('s2'))).rejects.toThrow('会計担当')
+    await expect(cancelSale(db, 's1', 't')).rejects.toThrow('会計担当')
+    expect((await loadAll(db)).sales).toEqual([sale('s1')])
+  })
+  it('会計の記録がある端末を、閲覧や別の共有シートにつながない', async () => {
+    await setSyncConfig(db, { ...config, book: 'A' })
+    await saveSale(db, sale('s1'))
+    await setSyncConfig(db, undefined)
+    await expect(setSyncConfig(db, { ...config, book: 'B' })).rejects.toThrow('別の共有シート')
+    await expect(setSyncConfig(db, { ...offDuty, role: 'viewer', book: 'A' })).rejects.toThrow('会計の記録')
+    expect((await loadAll(db)).syncConfig).toBeUndefined()
+    await setSyncConfig(db, { ...config, book: 'A' })
+    await clearAll(db)
+    await setSyncConfig(db, { ...config, book: 'B' })
+  })
+  it('遅れて終わった古い接続の処理を、新しい接続に反映しない', async () => {
+    await setSyncConfig(db, { ...offDuty, url: '別' })
+    const empty = { products: [], events: [], eventItems: [] }
+    for (const work of [patchSyncConfig(db, config, { onDuty: true }), mergeSales(db, config, [sale('x')]), replaceSales(db, config, []), replaceCatalog(db, config, empty)]) {
+      await expect(work).rejects.toThrow('接続先が変わりました')
+    }
+    expect(await loadAll(db)).toMatchObject({ syncConfig: { onDuty: false }, sales: [], products: [{ id: 'a' }] })
+  })
+  it('会計の入力中は、頒布物を置き換えない', async () => {
+    await setSyncConfig(db, config)
+    await db.put('meta', { saleId: 's2', eventId: 'e', qty: { a: 1 } }, 'cart')
+    await expect(replaceCatalog(db, config, { products: [], events: [], eventItems: [] })).rejects.toThrow('入力中')
+    expect((await loadAll(db)).products).toHaveLength(1)
+  })
   it('引き継ぎで、端末だけの会計と未送信の取消を失わない', async () => {
     for (const id of ['local', 'canceled', 'both']) await saveSale(db, sale(id))
     await cancelSale(db, 'canceled', 't')
-    await mergeSales(db, [sale('canceled'), { ...sale('both'), canceledAt: 'シート' }, sale('remote')])
+    await setSyncConfig(db, offDuty)
+    await mergeSales(db, offDuty, [sale('canceled'), { ...sale('both'), canceledAt: 'シート' }, sale('remote')])
     const { sales, synced } = await loadAll(db)
     expect(Object.fromEntries(sales.map((s) => [s.id, s.canceledAt]))).toEqual({ local: undefined, canceled: 't', both: 'シート', remote: undefined })
     expect(synced).toEqual({ canceled: 'active', both: 'シート', remote: 'active' })
   })
-  it('頒布物を置き換えても、会計とカートと接続は残る', async () => {
-    await setSyncConfig(db, config)
-    await patchSyncConfig(db, { onDuty: true })
+  it('頒布物を置き換えても、会計と接続は残る', async () => {
+    await setSyncConfig(db, offDuty)
+    await patchSyncConfig(db, offDuty, { onDuty: true })
     await saveSale(db, sale('s1'))
-    await db.put('meta', { saleId: 's2', eventId: 'e', qty: { a: 1 } }, 'cart')
-    await replaceCatalog(db, { products: [], events: [{ id: 'n', name: '新', date: '2027-01-01', showStock: true, hidden: false }], eventItems: [] })
-    expect(await loadAll(db)).toMatchObject({ sales: [{ id: 's1' }], cart: { saleId: 's2' }, syncConfig: config, currentEventId: 'n', products: [], eventItems: [] })
+    await replaceCatalog(db, config, { products: [], events: [{ id: 'n', name: '新', date: '2027-01-01', showStock: true, hidden: false }], eventItems: [] })
+    expect(await loadAll(db)).toMatchObject({ sales: [{ id: 's1' }], syncConfig: config, currentEventId: 'n', products: [], eventItems: [] })
   })
   it('接続時に架空データだけを取り除く', async () => {
     const sample = sampleData()
@@ -134,6 +166,17 @@ describe('バックアップ', () => {
     for (const key of ['products', 'events', 'eventItems', 'sales'] as const) {
       expect(() => parseBackup(JSON.stringify({ ...good, [key]: [...good[key], ...good[key]] }))).toThrow('重複')
     }
+  })
+  it('存在しない商品を指すデータを拒否し、消した商品の過去の会計は残せる', async () => {
+    await saveSale(db, sale('s1'))
+    const good = await exportBackup(db, 't')
+    const set = { ...good.products[0]!, id: 's', kind: 'sharedSet' as const, components: [{ productId: 'なし', qty: 1 }] }
+    expect(() => parseBackup(JSON.stringify({ ...good, products: [] }))).toThrow('不足')
+    expect(() => parseBackup(JSON.stringify({ ...good, events: [] }))).toThrow('不足')
+    expect(() => parseBackup(JSON.stringify({ ...good, products: [...good.products, set] }))).toThrow('不足')
+    // 一覧から外れて集計用に残っている商品は、構成品がなくてもよい
+    expect(() => parseBackup(JSON.stringify({ ...good, products: [...good.products, { ...set, hidden: true }] }))).not.toThrow()
+    expect(() => parseBackup(JSON.stringify({ ...good, products: [], eventItems: [] }))).not.toThrow()
   })
   it('壊れたファイルや別形式を拒否する', async () => {
     const good = await exportBackup(db, 't')
