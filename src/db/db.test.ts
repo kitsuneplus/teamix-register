@@ -68,7 +68,7 @@ describe('シートとの接続', () => {
   const config: SyncConfig = { url: 'u', key: 'ひみつ', name: '店主', role: 'register', device: 'd', onDuty: true }
   const offDuty = { ...config, onDuty: false }
   it('秘密キーをバックアップに含めず、復元と全削除では接続を保つ', async () => {
-    await setSyncConfig(db, config)
+    await setSyncConfig(db, offDuty)
     await markSynced(db, config, { s1: 'active' })
     const backup = await exportBackup(db, 't')
     expect(JSON.stringify(backup)).not.toContain('ひみつ')
@@ -96,7 +96,7 @@ describe('シートとの接続', () => {
     await expect(setSyncConfig(db, { ...config, book: 'B' })).rejects.toThrow('別の共有シート')
     await expect(setSyncConfig(db, { ...offDuty, role: 'viewer', book: 'A' })).rejects.toThrow('会計の記録')
     expect((await loadAll(db)).syncConfig).toBeUndefined()
-    await setSyncConfig(db, { ...config, book: 'A' })
+    await setSyncConfig(db, { ...offDuty, book: 'A' })
     await clearAll(db)
     await setSyncConfig(db, { ...config, book: 'B' })
   })
@@ -120,9 +120,25 @@ describe('シートとの接続', () => {
     await restoreBackup(other, backup)
     await expect(setSyncConfig(other, { ...config, book: 'B' })).rejects.toThrow('別の共有シート')
     await clearAll(other)
-    await setSyncConfig(other, { ...config, book: 'B' })
+    await setSyncConfig(other, { ...offDuty, book: 'B' })
     await expect(restoreBackup(other, backup)).rejects.toThrow('別の共有シート')
     expect((await loadAll(other)).sales).toEqual([])
+  })
+  it('単独で会計した端末や、商品を登録した端末の記録を、接続で失わせない', async () => {
+    await expect(setSyncConfig(db, { ...offDuty, role: 'viewer', book: 'A' })).rejects.toThrow('商品')
+    await saveSale(db, sale('s1'))
+    await expect(setSyncConfig(db, { ...offDuty, book: 'A' })).rejects.toThrow('別の共有シート')
+    expect(await loadAll(db)).toMatchObject({ syncConfig: undefined, products: [{ id: 'a' }], sales: [{ id: 's1' }] })
+    await clearAll(db)
+    await setSyncConfig(db, { ...offDuty, role: 'viewer', book: 'A' })
+  })
+  it('会計担当のままでは、全データを置き換えない', async () => {
+    await setSyncConfig(db, config)
+    await expect(clearAll(db)).rejects.toThrow('会計を終えて')
+    await setSyncConfig(db, offDuty)
+    await db.put('meta', { holder: { name: '店主', device: 'd', since: '' }, lastSyncAt: null }, 'shared')
+    await expect(clearAll(db)).rejects.toThrow('会計を終えて')
+    expect((await loadAll(db)).products).toHaveLength(1)
   })
   it('遅れて終わった古い接続の処理を、新しい接続に反映しない', async () => {
     await setSyncConfig(db, { ...offDuty, url: '別' })

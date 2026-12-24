@@ -132,6 +132,8 @@ describe('会計担当', () => {
     expect(gas.post('店主', 'start', { device: 'd1' })).toMatchObject({ ok: false, detail: expect.stringContaining('2行目') })
     gas.sheets['会計']!.rows[1]![10] = '{"id":"s1"}'
     expect(gas.post('店主', 'start', { device: 'd1' })).toMatchObject({ ok: false, detail: expect.stringContaining('2行目') })
+    gas.sheets['会計']!.rows[1]![10] = ''
+    expect(gas.post('店主', 'start', { device: 'd1' })).toMatchObject({ ok: false, detail: expect.stringContaining('2行目') })
     expect(gas.post('店主', 'hello').data.info.holder).toBeNull()
   })
   it('強制的に引き継いだ後も、前の端末の会計を受け取る', () => {

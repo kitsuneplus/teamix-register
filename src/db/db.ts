@@ -2,7 +2,7 @@ import { buildSale } from '../domain/calc'
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import type { Cart, EventInfo, EventItem, Product, Sale } from '../domain/types'
 import type { Catalog } from '../sync/catalog'
-import { stateOf, type SharedInfo, type SyncConfig, type Synced } from '../sync/sync'
+import { holdsDuty, stateOf, type SharedInfo, type SyncConfig, type Synced } from '../sync/sync'
 
 interface Schema extends DBSchema {
   products: { key: string; value: Product }
@@ -148,6 +148,8 @@ export async function replaceAll(db: Db, next: Contents): Promise<void> {
   const tx = db.transaction(names, 'readwrite', { durability: 'strict' })
   const meta = tx.objectStore('meta')
   const syncConfig = (await meta.get('syncConfig')) as SyncConfig | undefined
+  // 担当のまま消すと「会計を終える」ができなくなり、ほかの端末が始められない
+  if (holdsDuty(syncConfig, (await meta.get('shared')) as SharedInfo | undefined)) throw new Error('先に「設定」で会計を終えてください')
   const book = syncConfig ? await meta.get('book') : next.book
   if (syncConfig && next.book && next.book !== book && next.sales.length > 0) throw new Error('別の共有シートの会計が入っています。接続を解除してから復元してください')
   await Promise.all([
@@ -166,15 +168,18 @@ export const clearAll = (db: Db) => replaceAll(db, { products: [], events: [], e
 
 /** 接続先を保存する。会計は改めてすべて送る（シート側で重複を防ぐ）。会計の記録を消したり、別のシートへ混ぜたりする接続は断る。 */
 export async function setSyncConfig(db: Db, config: SyncConfig | undefined): Promise<void> {
-  const tx = db.transaction(['sales', 'meta'], 'readwrite')
+  const tx = db.transaction(['products', 'events', 'sales', 'meta'], 'readwrite')
   const meta = tx.objectStore('meta')
   if (config) {
     const book = await meta.get('book')
+    const registered = await tx.objectStore('products').count() + await tx.objectStore('events').count()
     if (await tx.objectStore('sales').count() > 0) {
       const how = '使うには、バックアップを書き出してから全データを削除してください'
       if (config.role === 'viewer') throw new Error(`この端末には会計の記録があります。閲覧で${how}`)
-      if (book && book !== config.book) throw new Error(`この端末には、別の共有シートの会計が残っています。この接続コードを${how}`)
+      // 端末だけで登録した商品とシートの商品はIDが違い、残数や集計を引き継げない
+      if (book !== config.book) throw new Error(`この端末には、別の共有シートの会計か、つなぐ前の会計が残っています。この接続コードを${how}`)
     }
+    if (config.role === 'viewer' && registered > 0) throw new Error('この端末には商品やイベントが登録されています。閲覧で使うと消えるため、バックアップを書き出してから全データを削除してください')
     await meta.put(config, 'syncConfig')
     await meta.put(config.book, 'book')
   } else await meta.delete('syncConfig')

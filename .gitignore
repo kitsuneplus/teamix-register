@@ -6,3 +6,4 @@ dist/
 .clasprc.json
 teamix-backup-*
 *.log
+CLAUDE.local.md

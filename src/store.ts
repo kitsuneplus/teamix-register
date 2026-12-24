@@ -10,7 +10,7 @@ import { sampleData } from './sample'
 import { buildCatalog, describeChanges, type RawCatalog } from './sync/catalog'
 import { singleFlight } from './sync/singleFlight'
 import {
-  BATCH_SIZE, endDuty, fetchCatalog, fetchCover, fetchSales, hello, pendingSales, sendSales, startDuty, type SharedInfo, type SyncConfig,
+  BATCH_SIZE, endDuty, fetchCatalog, fetchCover, fetchSales, hello, holdsDuty, pendingSales, sendSales, startDuty, type SharedInfo, type SyncConfig,
 } from './sync/sync'
 
 const RETRY_MS = 60_000
@@ -22,6 +22,10 @@ export function newId(): string {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
 }
+
+/** 同じ端末で開いた複数の画面が、担当の開始と終了を同時に進めないようにする。 */
+const exclusive = (work: () => Promise<void>): Promise<void> =>
+  navigator.locks ? navigator.locks.request('teamix-duty', work) : work()
 
 /** 同期の結果として利用者に見せるもの。 */
 export type Review =
@@ -133,7 +137,7 @@ export function useStore() {
           await reload()
           setReview({ kind: 'notice', text: `会計担当が${info.holder ? `${info.holder.name}さん` : '不在'}に変わったため、この端末の会計を止めました。まだ送っていない会計があれば、続けてシートに送ります。` })
         }
-        if (conflicts > 0) throw new Error(`${conflicts}件は、シートにある同じ会計と内容が違います。端末だけで続けるには「設定」で接続を解除し、シートの内容に合わせるには、バックアップを書き出してから全データを削除してください`)
+        if (conflicts > 0) throw new Error(`${conflicts}件は、シートにある同じ会計と内容が違います。「設定」で接続を解除すると、端末だけで会計を続けられます。シートの内容に合わせるには、バックアップを書き出し、接続を解除して全データを削除してから、つなぎ直してください`)
         const missing = batch.length - Object.keys(confirmed).length - canceledCount
         if (missing > 0) throw new Error(`${missing}件はシートの状態と一致しません`)
       }
@@ -233,7 +237,10 @@ export function useStore() {
   }), [once, applyRaw])
 
   /** 売上、残数、頒布物をシートの最新に合わせてから、会計を始める。どれかに失敗したら始めない。 */
-  const startRegister = useCallback((force = false) => once(async () => {
+  const startRegister = useCallback((force = false) => once(() => exclusive(async () => {
+    // 待っている間に、別の画面で始まっていることがある
+    await reload()
+    if (current.current?.syncConfig?.onDuty) return
     await pushAll('会計を始められません。')
     const config = current.current!.syncConfig!
     // 始められなかったときは、この操作で得た担当だけを外す
@@ -259,9 +266,10 @@ export function useStore() {
       await endDuty(config, duty).then(saveInfo).catch(() => {})
       throw new Error(`会計を始められませんでした。${messageOf(e)}`)
     }
-  }), [once, pushAll, saveInfo, reload, applyRaw])
+  })), [once, pushAll, saveInfo, reload, applyRaw])
 
-  const endRegister = useCallback(() => once(async () => {
+  const endRegister = useCallback(() => once(() => exclusive(async () => {
+    await reload()
     if (current.current?.cart) throw new Error('会計の入力中は終えられません。')
     await pushAll('未送信の会計があるため、終えられません。')
     const config = current.current!.syncConfig!
@@ -271,14 +279,14 @@ export function useStore() {
       await reload()
       // ここで失敗しても、交代済みかもしれないので会計は再開しない
       await pushAll('この端末の会計は止めましたが、送っていない会計があります。通信できる場所で、もう一度「会計を終える」を押してください。')
-    } else if (!holdsDuty(current.current!)) return
+    } else if (!holdsDuty(config, current.current!.shared)) return
     try {
       await saveInfo(await endDuty(config, config.onDuty ? config.duty : current.current!.shared?.holder?.duty))
     } catch (e) {
       // シート側では終わっているかもしれないので、会計は再開しない
       throw new Error(`会計を終えた確認が取れません（${messageOf(e)}）。この端末の会計は止めました。通信できる場所で、もう一度「会計を終える」を押してください。`)
     }
-  }), [once, pushAll, saveInfo, reload])
+  })), [once, pushAll, saveInfo, reload])
 
   /** 接続を確かめてから保存する。失敗したら理由を返す。 */
   const connectSheet = useCallback(async (url: string, key: string): Promise<string | null> => {
@@ -385,10 +393,6 @@ export function useStore() {
 
 /** この端末で会計と取消ができるか。シートに接続していなければ、いつでもできる。 */
 export const canSell = (data: AppData): boolean => !data.syncConfig || data.syncConfig.onDuty
-
-/** シート側でこの端末が会計担当になっているか。終えた確認が取れていない間は、端末で止めた後もtrue。 */
-export const holdsDuty = (data: AppData): boolean =>
-  !!data.syncConfig && (data.syncConfig.onDuty || data.shared?.holder?.device === data.syncConfig.device)
 
 /** 最後のバックアップより後に、追加または取消された会計の数。 */
 export const unsavedSales = (data: AppData): number =>

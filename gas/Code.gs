@@ -177,8 +177,8 @@ function readSales() {
   var count = sheet.getLastRow() - 1;
   if (count < 1) return [];
   var sales = [];
-  sheet.getRange(2, SALES_DATA, count, 1).getValues().forEach(function (row, index) {
-    if (row[0]) sales.push(parseSale(row[0], index + 2));
+  sheet.getRange(2, 1, count, SALES_DATA).getValues().forEach(function (row, index) {
+    if (row[0] || row[SALES_DATA - 1]) sales.push(parseSale(row[SALES_DATA - 1], index + 2));
   });
   return sales;
 }

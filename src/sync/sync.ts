@@ -26,6 +26,10 @@ export interface SharedInfo {
   book?: string
 }
 
+/** シート側でこの端末が会計担当になっているか。終えた確認が取れていない間は、端末で止めた後もtrue。 */
+export const holdsDuty = (config?: SyncConfig, shared?: SharedInfo): boolean =>
+  !!config && (config.onDuty || shared?.holder?.device === config.device)
+
 /** 会計ID → シートで確認できた状態（'active' または取消日時）。 */
 export type Synced = Record<string, string>
 
