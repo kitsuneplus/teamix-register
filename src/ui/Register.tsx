@@ -3,10 +3,11 @@ import { availableToAdd, buildSale, cartTotal, changeFor, pruneCart } from '../d
 import type { CartQty, EventInfo, Sale, SaleContext } from '../domain/types'
 import type { AppData } from '../db/db'
 import type { Store } from '../store'
-import { Cover, Modal, yen } from './common'
+import { Cover, formatTime, Modal, yen } from './common'
 
 const BILLS = [500, 1000, 5000, 10000]
 const MAX_CASH = 9_999_999
+const RECENT_MS = 600_000
 
 export function Register({ store, data, event }: { store: Store; data: AppData; event: EventInfo }) {
   const [cashOpen, setCashOpen] = useState(false)
@@ -28,6 +29,8 @@ export function Register({ store, data, event }: { store: Store; data: AppData; 
     store.setCart(event.id, cart)
     setAdjusted(true)
   }, [stale])
+  // 同じお客さんを2人で打たないよう、ほかの人の直近の会計を知らせる
+  const other = data.sales.find((s) => s.eventId === event.id && !s.canceledAt && s.by && s.by !== data.syncConfig?.name && Date.now() - Date.parse(s.at) < RECENT_MS)
   const tiles = data.products.flatMap((product) => {
     const item = data.eventItems.find((i) => i.eventId === event.id && i.productId === product.id)
     return item?.sellable ? [{ product, item }] : []
@@ -97,6 +100,7 @@ export function Register({ store, data, event }: { store: Store; data: AppData; 
             {adjusted && <p className="message" role="alert">在庫や販売設定が変わったため、数量を減らしました。内容を確認してください。</p>}
             <ul className="lines">
               {lines.length === 0 && <li className="hint">表紙をタップして商品を追加</li>}
+              {lines.length === 0 && other && <li className="hint">{other.by}さんも会計しています（最後は{formatTime(other.at)}に{yen(other.total)}）</li>}
               {lines.map(([id, qty]) => {
                 const name = data.products.find((p) => p.id === id)?.name
                 return (

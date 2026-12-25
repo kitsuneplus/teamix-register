@@ -58,7 +58,7 @@ export function Sales({ store, data }: { store: Store; data: AppData }) {
         {(showAll ? sales : sales.slice(0, RECENT)).map((s) => (
           <li key={s.id} className={s.canceledAt ? 'canceled' : ''}>
             <div className="card-main">
-              <p className="sale-head"><strong>{yen(s.total)}</strong><span className="sub">{formatTime(s.at)}</span></p>
+              <p className="sale-head"><strong>{yen(s.total)}</strong><span className="sub">{formatTime(s.at)}{s.by && data.syncConfig && `　${s.by}さん`}</span></p>
               {s.lines.map((l) => <p key={l.productId}>{l.name}×{l.qty}</p>)}
               {s.change > 0 && <p className="sub">預かり {yen(s.received)}、釣り銭 {yen(s.change)}</p>}
             </div>

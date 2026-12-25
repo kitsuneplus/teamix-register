@@ -12,23 +12,14 @@ export interface SyncConfig {
   role: Role
   /** この端末を見分けるID。 */
   device: string
-  /** この端末が会計担当か。圏外でも会計を続けられるよう端末に控える。 */
-  onDuty: boolean
-  /** 会計を始めるたびに変わる印。 */
-  duty?: string
   /** 共有シートを見分けるID。 */
   book?: string
 }
 
 export interface SharedInfo {
-  holder: { name: string; device: string; since: string; duty?: string } | null
   lastSyncAt: string | null
   book?: string
 }
-
-/** シート側でこの端末が会計担当になっているか。終えた確認が取れていない間は、端末で止めた後もtrue。 */
-export const holdsDuty = (config?: SyncConfig, shared?: SharedInfo): boolean =>
-  !!config && (config.onDuty || shared?.holder?.device === config.device)
 
 /** 会計ID → シートで確認できた状態（'active' または取消日時）。 */
 export type Synced = Record<string, string>
@@ -119,15 +110,6 @@ export async function fetchSales(config: Target, fetcher: typeof fetch = fetch):
   const { sales, info } = await call<{ sales: unknown }>(config, 'pull', {}, fetcher)
   return { sales: checkedSales(sales), info }
 }
-
-/** ほかの端末が担当中なら sales は null。 */
-export async function startDuty(config: SyncConfig, force: boolean, duty: string, fetcher: typeof fetch = fetch): Promise<{ sales: Sale[] | null; info: SharedInfo }> {
-  const { held, sales, info } = await call<{ held: boolean; sales?: unknown }>(config, 'start', { device: config.device, force, duty }, fetcher)
-  return { sales: held ? null : checkedSales(sales), info }
-}
-
-export const endDuty = async (config: SyncConfig, duty: string | undefined, fetcher: typeof fetch = fetch) =>
-  (await call(config, 'end', { device: config.device, duty }, fetcher)).info
 
 export const fetchCatalog = (config: Target, fetcher: typeof fetch = fetch): Promise<RawCatalog> =>
   call<RawCatalog>(config, 'catalog', {}, fetcher)

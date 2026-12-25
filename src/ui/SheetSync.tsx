@@ -3,7 +3,7 @@ import type { AppData } from '../db/db'
 import { eventSummary, remaining } from '../domain/calc'
 import type { EventInfo } from '../domain/types'
 import type { Store } from '../store'
-import { holdsDuty, parseConnectCode } from '../sync/sync'
+import { parseConnectCode } from '../sync/sync'
 import { formatTime, Modal, useAsk, yen } from './common'
 
 /** 送信状態の短い表示。シートで確認できていない会計があれば「同期済み」とは言わない。 */
@@ -15,7 +15,7 @@ export function syncLabel(store: Store): [string, string] {
     return ['閲覧のみ', store.sync.error ? '更新できません' : at ? `${formatTime(at)}時点` : 'まだ売上なし']
   }
   if (store.pending > 0) return store.sync.sending ? ['送信中', `残り${store.pending}件`] : [`未送信${store.pending}件`, '端末に保存済み']
-  return store.data!.sales.length > 0 ? ['同期済み', 'シートに記録'] : ['接続済み', '会計待ち']
+  return [store.data!.sales.length > 0 ? '同期済み' : '接続済み', store.sync.error ? '最新は未確認' : store.data!.sales.length > 0 ? 'シートに記録' : '会計待ち']
 }
 
 /** 接続中だけ表示する、手動の同期ボタンと状態。 */
@@ -26,8 +26,8 @@ export function SyncButton({ store }: { store: Store }) {
     <div className="sync-now">
       <p role="status">{syncLabel(store).join('、')}</p>
       <button type="button" disabled={store.busy || store.sync.sending} onClick={store.syncNow}>{store.busy ? '同期中…' : '同期する'}</button>
-      {store.sync.error && (config.role === 'viewer' || store.pending > 0) && (
-        <p className="message">{store.sync.error}。{config.role === 'viewer' ? '前回の内容を表示しています。' : '会計は端末に残っており、自動でも送り直します。'}</p>
+      {store.sync.error && (
+        <p className="message">{store.sync.error}。{config.role === 'viewer' ? '前回の内容を表示しています。' : store.pending > 0 ? '会計は端末に残っており、自動でも送り直します。' : '残りの数に、ほかの端末の新しい会計が入っていないことがあります。'}</p>
       )}
     </div>
   )
@@ -43,7 +43,7 @@ export function ReviewModal({ store }: { store: Store }) {
   return (
     <Modal title={title} onClose={store.closeReview}>
       {review.kind === 'notice' && <p>{review.text}</p>}
-      {review.kind === 'errors' && <p>共有シートの次の誤りを直してください。直すまで、頒布物の変更は反映されず、新しく会計を始めることもできません。</p>}
+      {review.kind === 'errors' && <p>共有シートの次の誤りを直してください。直すまで、頒布物の変更は反映されません。今の内容のまま会計は続けられます。</p>}
       {lines.length > 0 && <ul className="review">{lines.map((line) => <li key={line}>{line}</li>)}</ul>}
       {warnings.length > 0 && <ul className="review warn">{warnings.map((line) => <li key={line}>{line}</li>)}</ul>}
       {review.kind === 'changes' && <button type="button" className="primary wide" disabled={store.busy} onClick={() => store.applyReview(review.raw, review.from)}>{store.busy ? '反映中…' : 'この内容を反映'}</button>}
@@ -51,27 +51,14 @@ export function ReviewModal({ store }: { store: Store }) {
   )
 }
 
-/** 会計担当でない端末のレジ画面。 */
-export function DutyPanel({ store, data }: { store: Store; data: AppData }) {
-  const ask = useAsk()
-  const holder = data.shared?.holder
-  const other = holder && holder.device !== data.syncConfig?.device ? holder : null
-  const takeOver = async () => {
-    const ok = await ask({
-      title: '会計の引き継ぎ',
-      body: `${other?.name}さんの端末が故障した場合などに使います。その端末にだけ残っている会計は、残数に含まれません。相手の端末で会計を続けていないか確認してください。`,
-      ok: '引き継いで始める',
-    })
-    if (ok) await store.startRegister(true)
-  }
+/** 頒布物の変更を自動で見つけたときの知らせ。会計を止めない。 */
+export function UpdateBanner({ store }: { store: Store }) {
+  if (!store.update || store.review) return null
   return (
-    <div className="empty">
-      {other
-        ? <p>{other.name}さんが会計中です（{formatTime(other.since)}から）。交代するときは、相手の端末の「設定」で「会計を終える」を押してもらってください。</p>
-        : <p>会計を始めると、共有シートの売上と残数を引き継ぎます。始めた後は圏外でも会計できます。</p>}
-      <button type="button" className="primary" disabled={store.busy} onClick={() => store.startRegister()}>{store.busy ? '確認中…' : '会計を始める'}</button>
-      {other && <button type="button" className="danger" disabled={store.busy} onClick={takeOver}>相手の端末が使えないので引き継ぐ</button>}
-    </div>
+    <p className="message banner" role="status">
+      {store.update.kind === 'errors' ? '共有シートの頒布物に誤りがあります' : '頒布物に変更があります'}
+      <button type="button" disabled={!!store.data?.cart} onClick={store.openUpdate}>確認する</button>
+    </p>
   )
 }
 
@@ -80,13 +67,12 @@ export function Status({ store, data, event }: { store: Store; data: AppData; ev
   const summary = eventSummary(data.sales, event.id)
   const left = remaining({ eventId: event.id, products: data.products, items: data.eventItems, sales: data.sales })
   const items = data.products.filter((p) => data.eventItems.some((i) => i.eventId === event.id && i.productId === p.id))
-  const holder = data.shared?.holder
   return (
     <div className="page">
       <h1>{event.name}の状況</h1>
       <SyncButton store={store} />
       <p className="headline"><strong>{yen(summary.total)}</strong><span>{summary.count}会計</span></p>
-      <p className="hint">{holder ? `会計担当：${holder.name}さん` : '会計担当はいません'}。圏外の間の会計は、電波が戻るまで反映されません。</p>
+      <p className="hint">圏外の間の会計は、電波が戻るまで反映されません。</p>
       <table>
         <thead><tr><th>商品</th><th>販売数</th><th>残数</th></tr></thead>
         <tbody>
@@ -140,7 +126,6 @@ export function SheetSync({ store }: { store: Store }) {
         <>
           <p>{config.name}さん（{config.role === 'viewer' ? '閲覧' : '会計'}）として接続中</p>
           <SyncButton store={store} />
-          {holdsDuty(config, store.data?.shared) && <button type="button" className="wide" disabled={store.busy} onClick={store.endRegister}>会計を終える</button>}
           <button type="button" className="danger wide" disabled={store.busy} onClick={disconnect}>接続を解除</button>
         </>
       ) : (

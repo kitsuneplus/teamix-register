@@ -57,6 +57,8 @@ export interface Sale {
   received: number
   change: number
   canceledAt?: string
+  /** 共有中に会計した人の名前。 */
+  by?: string
   lines: SaleLine[]
 }
 

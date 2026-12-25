@@ -36,7 +36,7 @@ const isImage: Check = (v) => typeof v === 'string' && v.startsWith('data:image/
 const isDate: Check = (v) => typeof v === 'string' && !Number.isNaN(Date.parse(v))
 
 const isSaleShape = shape({
-  id: str, eventId: str, at: isDate, total: count, received: count, change: count, canceledAt: optional(isDate),
+  id: str, eventId: str, at: isDate, total: count, received: count, change: count, canceledAt: optional(isDate), by: optional(str),
   lines: list(shape({
     productId: str, name: str, kind, unitPrice: count, qty: positive,
     components: list(shape({ productId: str, name: str, qty: positive })),

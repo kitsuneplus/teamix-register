@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react'
 import { useRegisterSW } from 'virtual:pwa-register/react'
 import logo from './assets/logo-navy.png'
-import { canSell, unsavedSales, useStore } from './store'
+import { unsavedSales, useStore } from './store'
 import { AskProvider } from './ui/common'
 import { Events } from './ui/Events'
 import { Products } from './ui/Products'
 import { Register } from './ui/Register'
 import { Sales } from './ui/Sales'
 import { Settings } from './ui/Settings'
-import { DutyPanel, ReviewModal, Status, syncLabel } from './ui/SheetSync'
+import { ReviewModal, Status, SyncButton, syncLabel, UpdateBanner } from './ui/SheetSync'
 
 const TABS = [['register', 'レジ'], ['sales', '売上'], ['products', '商品'], ['events', 'イベント'], ['settings', '設定']] as const
 type Tab = (typeof TABS)[number][0]
@@ -44,6 +44,7 @@ export function App() {
           <span className="offline">{label}<small>{detail}</small></span>
         </header>
         {error && <p className="error" role="alert">{error}<button type="button" onClick={store.clearError}>閉じる</button></p>}
+        <UpdateBanner store={store} />
         <main>
           {!data ? <p className="empty">読み込み中</p>
             : tab === 'sales' ? <Sales store={store} data={data} />
@@ -52,8 +53,8 @@ export function App() {
             : tab === 'settings' ? <Settings store={store} data={data} updateReady={updateReady} applyUpdate={applyUpdate} />
             : viewer && event ? <Status store={store} data={data} event={event} />
             : viewer ? <p className="empty">{store.sync.error ?? '共有シートを読み込んでいます'}</p>
-            : !canSell(data) ? <DutyPanel store={store} data={data} />
             : event ? <Register key={event.id} store={store} data={data} event={event} />
+            : data.syncConfig ? <div className="empty"><p>頒布物をまだ読み込んでいません。「同期する」を押し、内容を確かめて反映してください。</p><SyncButton store={store} /></div>
             : (
               <div className="empty">
                 <p>「商品」で頒布物を登録し、「イベント」で価格と搬入数を決めると会計を始められます。</p>

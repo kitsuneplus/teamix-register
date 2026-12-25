@@ -137,6 +137,8 @@ legend { padding: 0 4px; color: var(--gold); }
 .event-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; align-items: end; padding-bottom: 8px; }
 .event-inputs .check { grid-column: 1 / -1; }
 .message { padding: 8px 12px; border-left: 4px solid var(--gold); background: var(--panel); }
+.banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.banner button { flex: none; }
 .review { display: grid; gap: 4px; margin: 12px 0; padding-left: 1.2em; list-style: disc; }
 .review.warn { color: var(--alert); }
 .sync-now { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px 12px; }

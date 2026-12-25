@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Sale } from '../domain/types'
-import { fetchSales, hello, isGasUrl, parseConnectCode, pendingSales, sendSales, startDuty, type SyncConfig } from './sync'
+import { fetchSales, hello, isGasUrl, parseConnectCode, pendingSales, sendSales, type SyncConfig } from './sync'
 
-const config: SyncConfig = { url: 'https://script.google.com/macros/s/AKfy_c-1/exec', key: 'k', name: '店主', role: 'register', device: 'd', onDuty: true }
+const config: SyncConfig = { url: 'https://script.google.com/macros/s/AKfy_c-1/exec', key: 'k', name: '店主', role: 'register', device: 'd' }
 const sale = (id: string, canceledAt?: string): Sale => ({
   id, eventId: 'e', at: '2026-12-29T03:00:00.000Z', total: 500, received: 500, change: 0, canceledAt,
   lines: [{ productId: 'a', name: 'A', kind: 'single', unitPrice: 500, qty: 1, components: [] }],
@@ -50,10 +50,6 @@ describe('送信', () => {
 it('壊れた会計データを受け取らない', async () => {
   await expect(fetchSales(config, good({ sales: [{ id: 'x' }] }))).rejects.toThrow('読み取れません')
   expect((await fetchSales(config, good({ sales: [sale('1')] }))).sales).toHaveLength(1)
-})
-
-it('担当中の端末があれば売上を受け取らない', async () => {
-  expect((await startDuty(config, false, 'x', good({ held: true }))).sales).toBeNull()
 })
 
 it('接続コードを読む', () => {

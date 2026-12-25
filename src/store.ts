@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { exportBackup, restoreBackup, type Backup } from './db/backup'
 import {
-  applyCanceled, cancelSale, clearAll, loadAll, markSynced, mergeSales, openDb, patchSyncConfig, removeSample, replaceCatalog, replaceSales, SaleError, saveEvent, saveSale,
+  applyCanceled, cancelSale, clearAll, loadAll, markSynced, mergeSales, openDb, removeSample, replaceCatalog, replaceSales, SaleError, saveEvent, saveSale,
   setSyncConfig, type AppData, type Db,
 } from './db/db'
 import type { CartQty, EventInfo, EventItem, Product, Sale } from './domain/types'
@@ -10,10 +10,12 @@ import { sampleData } from './sample'
 import { buildCatalog, describeChanges, type RawCatalog } from './sync/catalog'
 import { singleFlight } from './sync/singleFlight'
 import {
-  BATCH_SIZE, endDuty, fetchCatalog, fetchCover, fetchSales, hello, holdsDuty, pendingSales, sendSales, startDuty, type SharedInfo, type SyncConfig,
+  BATCH_SIZE, fetchCatalog, fetchCover, fetchSales, hello, pendingSales, sendSales, type SharedInfo, type SyncConfig,
 } from './sync/sync'
 
 const RETRY_MS = 60_000
+/** 頒布物の変更を自動で確かめる間隔。 */
+const CATALOG_MS = 600_000
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -22,10 +24,6 @@ export function newId(): string {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
 }
-
-/** 同じ端末で開いた複数の画面が、担当の開始と終了を同時に進めないようにする。 */
-const exclusive = (work: () => Promise<void>): Promise<void> =>
-  navigator.locks ? navigator.locks.request('teamix-duty', work) : work()
 
 /** 同期の結果として利用者に見せるもの。 */
 export type Review =
@@ -44,7 +42,10 @@ export function useStore() {
   const [data, setData] = useState<AppData | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [sync, setSync] = useState<{ sending: boolean; error: string | null }>({ sending: false, error: null })
-  /** 同期、担当交代など、利用者が押した操作の実行中。 */
+  /** 自動で見つけた、まだ反映していない頒布物の変更。 */
+  const [update, setUpdate] = useState<Review | null>(null)
+  const catalogAt = useRef(0)
+  /** 同期など、利用者が押した操作の実行中。 */
   const [busy, setBusy] = useState(false)
   const [review, setReview] = useState<Review | null>(null)
 
@@ -113,15 +114,12 @@ export function useStore() {
   const pushSales = useMemo(() => singleFlight(async (): Promise<string | null> => {
     setSync({ sending: true, error: null })
     let failure: string | null = null
-    let checked = false
     try {
       while (db.current && current.current?.syncConfig?.role === 'register') {
         const { sales, synced, events, syncConfig } = current.current
         const batch = pendingSales(sales, synced).reverse().slice(0, BATCH_SIZE)
-        // 送るものがなくても、ほかの端末に引き継がれていないか1回は確かめる
-        if (batch.length === 0 && (checked || !syncConfig.onDuty)) break
-        const { confirmed, canceled, conflicts, info } = batch.length > 0 ? await sendSales(syncConfig, batch, events) : { confirmed: {}, canceled: {}, conflicts: 0, info: (await hello(syncConfig)).info }
-        checked = true
+        if (batch.length === 0) break
+        const { confirmed, canceled, conflicts, info } = await sendSales(syncConfig, batch, events)
         const next = await markSynced(db.current, syncConfig, confirmed)
         if (!next) throw new Error('送信中に接続先が変わりました')
         show({ ...current.current, synced: next })
@@ -130,12 +128,6 @@ export function useStore() {
         if (canceledCount > 0) {
           await applyCanceled(db.current, syncConfig, canceled)
           await reload()
-        }
-        const now = current.current.syncConfig
-        if (now?.onDuty && now.duty === syncConfig.duty && info.holder?.device !== syncConfig.device) {
-          await patchSyncConfig(db.current, syncConfig, { onDuty: false })
-          await reload()
-          setReview({ kind: 'notice', text: `会計担当が${info.holder ? `${info.holder.name}さん` : '不在'}に変わったため、この端末の会計を止めました。まだ送っていない会計があれば、続けてシートに送ります。` })
         }
         if (conflicts > 0) throw new Error(`${conflicts}件は、シートにある同じ会計と内容が違います。「設定」で接続を解除すると、端末だけで会計を続けられます。シートの内容に合わせるには、バックアップを書き出し、接続を解除して全データを削除してから、つなぎ直してください`)
         const missing = batch.length - Object.keys(confirmed).length - canceledCount
@@ -197,6 +189,45 @@ export function useStore() {
     return failure
   }), [reload, saveInfo, applyRaw])
 
+  /** ほかの端末の会計と取消を取り込む。 */
+  const pullSales = useCallback(async (config: SyncConfig) => {
+    const { sales, info } = await fetchSales(config)
+    if (await mergeSales(db.current!, config, sales)) await reload()
+    await saveInfo(info)
+  }, [reload, saveInfo])
+
+  /** シートの頒布物を今の内容と比べる。反映はしない。 */
+  const checkCatalog = useCallback(async (config: SyncConfig): Promise<Review> => {
+    const raw = await fetchCatalog(config)
+    catalogAt.current = Date.now()
+    const built = buildCatalog(raw, current.current!)
+    if (built.errors.length > 0) return { kind: 'errors', errors: built.errors }
+    const changes = describeChanges(current.current!, built.catalog)
+    changes.push(...built.covers.map((c) => `「${c.name}」の表紙を読み込む`))
+    return changes.length > 0
+      ? { kind: 'changes', changes, warnings: built.warnings, raw, from: config }
+      : { kind: 'notice', text: '売上も頒布物も最新です。', warnings: built.warnings }
+  }, [])
+
+  /** 会計の端末の定期の確認。未送信を送り、ほかの端末の会計と頒布物の変更を確かめる。失敗しても会計は続けられる。 */
+  const refreshRegister = useMemo(() => singleFlight(async () => {
+    // 送れない会計があっても、ほかの端末の会計は取り込む
+    const unsent = await pushSales()
+    const config = current.current?.syncConfig
+    if (config?.role !== 'register') return
+    let failure: string | null = null
+    try {
+      await pullSales(config)
+      if (Date.now() - catalogAt.current > CATALOG_MS && !current.current?.cart) {
+        const found = await checkCatalog(config)
+        if (current.current?.syncConfig?.key === config.key) setUpdate(found.kind === 'notice' ? null : found)
+      }
+    } catch (e) {
+      failure = messageOf(e)
+    }
+    setSync((s) => ({ ...s, error: unsent ?? failure }))
+  }), [pushSales, pullSales, checkCatalog])
+
   /** 利用者が押した操作を1つずつ実行し、失敗を知らせる。 */
   const once = useCallback(async (work: () => Promise<void>) => {
     setBusy(true)
@@ -219,81 +250,25 @@ export function useStore() {
       return
     }
     await pushAll('売上を送信できませんでした。')
+    await pullSales(config)
     if (current.current?.cart) return setReview({ kind: 'notice', text: '売上を同期しました。会計の入力中なので、頒布物は読み込んでいません。' })
-    const raw = await fetchCatalog(config)
-    const built = buildCatalog(raw, current.current!)
-    if (built.errors.length > 0) return setReview({ kind: 'errors', errors: built.errors })
-    const changes = describeChanges(current.current!, built.catalog)
-    changes.push(...built.covers.map((c) => `「${c.name}」の表紙を読み込む`))
-    setReview(changes.length > 0
-      ? { kind: 'changes', changes, warnings: built.warnings, raw, from: config }
-      : { kind: 'notice', text: '売上も頒布物も最新です。', warnings: built.warnings })
-  }), [once, pushAll, refreshViewer])
+    setReview(await checkCatalog(config))
+    setUpdate(null)
+  }), [once, pushAll, pullSales, checkCatalog, refreshViewer])
 
   const applyReview = useCallback((raw: RawCatalog, from: SyncConfig) => once(async () => {
-    if (current.current?.cart) throw new Error('会計の入力中は反映できません。会計を終えてから、もう一度同期してください。')
+    if (current.current?.cart) throw new Error('会計の入力中は反映できません。入力中の会計を確定するか空にしてから、もう一度同期してください。')
     const { errors, warnings } = await applyRaw(raw, from)
+    setUpdate(null)
     setReview(errors.length > 0 ? { kind: 'errors', errors } : { kind: 'notice', text: '頒布物を反映しました。', warnings })
   }), [once, applyRaw])
-
-  /** 売上、残数、頒布物をシートの最新に合わせてから、会計を始める。どれかに失敗したら始めない。 */
-  const startRegister = useCallback((force = false) => once(() => exclusive(async () => {
-    // 待っている間に、別の画面で始まっていることがある
-    await reload()
-    if (current.current?.syncConfig?.onDuty) return
-    await pushAll('会計を始められません。')
-    const config = current.current!.syncConfig!
-    // 始められなかったときは、この操作で得た担当だけを外す
-    const duty = newId()
-    try {
-      const { sales, info } = await startDuty(config, force, duty)
-      await saveInfo(info)
-      if (!sales) return
-      await mergeSales(db.current!, config, sales)
-      await reload()
-      const raw = await fetchCatalog(config)
-      const before = current.current!
-      const { errors, warnings } = await applyRaw(raw, config)
-      if (errors.length > 0) {
-        await saveInfo(await endDuty(config, duty))
-        return setReview({ kind: 'errors', errors })
-      }
-      await patchSyncConfig(db.current!, config, { onDuty: true, duty: info.holder?.duty })
-      await reload()
-      const changes = describeChanges(before, current.current!)
-      if (changes.length + warnings.length > 0) setReview({ kind: 'notice', text: '会計を始めました。頒布物を最新の内容に更新しています。', changes, warnings })
-    } catch (e) {
-      await endDuty(config, duty).then(saveInfo).catch(() => {})
-      throw new Error(`会計を始められませんでした。${messageOf(e)}`)
-    }
-  })), [once, pushAll, saveInfo, reload, applyRaw])
-
-  const endRegister = useCallback(() => once(() => exclusive(async () => {
-    await reload()
-    if (current.current?.cart) throw new Error('会計の入力中は終えられません。')
-    await pushAll('未送信の会計があるため、終えられません。')
-    const config = current.current!.syncConfig!
-    if (config.onDuty) {
-      // 終える間に新しい会計が入らないよう、先に端末側を止める
-      await patchSyncConfig(db.current!, config, { onDuty: false })
-      await reload()
-      // ここで失敗しても、交代済みかもしれないので会計は再開しない
-      await pushAll('この端末の会計は止めましたが、送っていない会計があります。通信できる場所で、もう一度「会計を終える」を押してください。')
-    } else if (!holdsDuty(config, current.current!.shared)) return
-    try {
-      await saveInfo(await endDuty(config, config.onDuty ? config.duty : current.current!.shared?.holder?.duty))
-    } catch (e) {
-      // シート側では終わっているかもしれないので、会計は再開しない
-      throw new Error(`会計を終えた確認が取れません（${messageOf(e)}）。この端末の会計は止めました。通信できる場所で、もう一度「会計を終える」を押してください。`)
-    }
-  })), [once, pushAll, saveInfo, reload])
 
   /** 接続を確かめてから保存する。失敗したら理由を返す。 */
   const connectSheet = useCallback(async (url: string, key: string): Promise<string | null> => {
     try {
       const { member: { name, role }, info } = await hello({ url, key })
       await removeSample(db.current!)
-      await setSyncConfig(db.current!, { url, key, name, role, device: newId(), onDuty: false, book: info.book })
+      await setSyncConfig(db.current!, { url, key, name, role, device: newId(), book: info.book })
       return await run(async () => {}) ? null : '端末に設定を保存できません'
     } catch (e) {
       return messageOf(e)
@@ -303,7 +278,8 @@ export function useStore() {
   /** 接続を解除する。閲覧の端末は、控えていた共有データも消す。 */
   const disconnectSheet = useCallback(async (): Promise<boolean> => {
     const config = current.current?.syncConfig
-    if (config?.onDuty) await endDuty(config, config.duty).catch(() => {})
+    setUpdate(null)
+    catalogAt.current = 0
     return run(async (d) => {
       if (config?.role === 'viewer') await clearAll(d)
       await setSyncConfig(d, undefined)
@@ -322,8 +298,9 @@ export function useStore() {
       write.catch(fail)
     },
     async completeSale(sale: Sale): Promise<boolean> {
+      const by = current.current?.syncConfig?.name
       try {
-        await saveSale(db.current!, sale)
+        await saveSale(db.current!, by ? { ...sale, by } : sale)
       } catch (e) {
         const cart = current.current?.cart
         await reload().catch(fail)
@@ -367,14 +344,19 @@ export function useStore() {
     showError: (text: string) => setError(text),
     clearError: () => setError(null),
     closeReview: () => setReview(null),
-  }), [run, reload, show, fail])
+    openUpdate: () => { setReview(update); setUpdate(null) },
+  }), [run, reload, show, fail, update])
 
   const config = data?.syncConfig
   const pending = useMemo(() => (data?.syncConfig?.role === 'register' ? pendingSales(data.sales, data.synced).length : 0), [data])
   const viewer = config?.role === 'viewer'
+  // 会計や取消のたびに、すぐ送る。圏外なら次の定期の確認で送り直す
   useEffect(() => {
-    if (!config || (!viewer && !config.onDuty && pending === 0)) return
-    const work = () => { if (document.visibilityState === 'visible') void (viewer ? refreshViewer() : pushSales()) }
+    if (pending > 0) void pushSales()
+  }, [pending, pushSales])
+  useEffect(() => {
+    if (!config) return
+    const work = () => { if (document.visibilityState === 'visible') void (viewer ? refreshViewer() : refreshRegister()) }
     work()
     const timer = setInterval(work, RETRY_MS)
     window.addEventListener('online', work)
@@ -384,15 +366,15 @@ export function useStore() {
       window.removeEventListener('online', work)
       document.removeEventListener('visibilitychange', work)
     }
-  }, [config?.url, config?.key, config?.onDuty, viewer, pending, pushSales, refreshViewer])
+  }, [config?.url, config?.key, viewer, refreshRegister, refreshViewer])
 
   return {
-    data, error, sync, pending, busy, review, syncNow, applyReview, startRegister, endRegister, connectSheet, disconnectSheet, ...actions,
+    data, error, sync, pending, busy, review, update, syncNow, applyReview, connectSheet, disconnectSheet, ...actions,
   }
 }
 
-/** この端末で会計と取消ができるか。シートに接続していなければ、いつでもできる。 */
-export const canSell = (data: AppData): boolean => !data.syncConfig || data.syncConfig.onDuty
+/** この端末で会計と取消ができるか。閲覧の端末だけができない。 */
+export const canSell = (data: AppData): boolean => data.syncConfig?.role !== 'viewer'
 
 /** 最後のバックアップより後に、追加または取消された会計の数。 */
 export const unsavedSales = (data: AppData): number =>
