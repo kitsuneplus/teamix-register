@@ -1,14 +1,18 @@
 import { useState } from 'react'
 import type { AppData } from '../db/db'
-import { eventSummary, workTotals, yearTotals } from '../domain/calc'
+import { eventSummary, stockRows, workTotals, yearTotals } from '../domain/calc'
 import { canSell, type Store } from '../store'
 import { formatTime, useAsk, yen } from './common'
 import { SyncButton } from './SheetSync'
 
+const RECENT = 5
+
 export function Sales({ store, data }: { store: Store; data: AppData }) {
   const ask = useAsk()
   const [eventId, setEventId] = useState(data.currentEventId ?? data.events[0]?.id ?? '')
+  const [showAll, setShowAll] = useState(false)
   const summary = eventSummary(data.sales, eventId)
+  const stock = stockRows({ eventId, products: data.products, items: data.eventItems, sales: data.sales })
   const sales = data.sales.filter((s) => s.eventId === eventId)
   const years = yearTotals(data.sales)
   const works = [...workTotals(data.sales)]
@@ -23,36 +27,48 @@ export function Sales({ store, data }: { store: Store; data: AppData }) {
     <div className="page">
       <h1>売上</h1>
       <SyncButton store={store} />
-      <label className="field">イベント
-        <select value={eventId} onChange={(e) => setEventId(e.target.value)}>
-          {data.events.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
-        </select>
-      </label>
+      {data.events.length > 1 && (
+        <label className="field">イベント
+          <select value={eventId} onChange={(e) => { setEventId(e.target.value); setShowAll(false) }}>
+            {data.events.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+          </select>
+        </label>
+      )}
       <p className="headline"><strong>{yen(summary.total)}</strong><span>{summary.count}会計</span></p>
 
-      {summary.items.length > 0 && (
-        <table>
-          <thead><tr><th>商品</th><th>数量</th><th>売上</th></tr></thead>
+      {stock.length > 0 && (
+        <table className="stock">
+          <thead><tr><th>商品</th><th>頒布</th><th>残り</th><th>売上</th></tr></thead>
           <tbody>
-            {summary.items.map((i) => <tr key={i.productId}><td>{nameOf(i.productId, i.name)}</td><td>{i.qty}</td><td>{yen(i.revenue)}</td></tr>)}
+            {stock.map((r) => (
+              <tr key={r.productId} className={r.setOnly ? 'set-only' : ''}>
+                <td>{r.name}{r.setOnly && <small>セットのみ</small>}</td>
+                <td>{r.sold}</td>
+                <td className={r.left === null ? '' : r.left <= 0 ? 'out' : 'left'}>{r.left ?? '―'}</td>
+                <td>{r.setOnly ? '―' : yen(r.revenue)}</td>
+              </tr>
+            ))}
           </tbody>
         </table>
       )}
 
       <h2>会計の記録</h2>
       {sales.length === 0 && <p className="hint">まだ会計がありません。</p>}
-      <ul className="cards">
-        {sales.map((s) => (
+      <ul className="cards sales">
+        {(showAll ? sales : sales.slice(0, RECENT)).map((s) => (
           <li key={s.id} className={s.canceledAt ? 'canceled' : ''}>
             <div className="card-main">
-              <strong>{yen(s.total)}</strong> <span className="sub">{formatTime(s.at)}</span>
-              <p>{s.lines.map((l) => `${l.name}×${l.qty}`).join('、')}</p>
-              <p className="sub">預かり {yen(s.received)}、釣り銭 {yen(s.change)}</p>
+              <p className="sale-head"><strong>{yen(s.total)}</strong><span className="sub">{formatTime(s.at)}</span></p>
+              {s.lines.map((l) => <p key={l.productId}>{l.name}×{l.qty}</p>)}
+              {s.change > 0 && <p className="sub">預かり {yen(s.received)}、釣り銭 {yen(s.change)}</p>}
             </div>
             {s.canceledAt ? <span className="tag">取消済み</span> : canSell(data) && <button type="button" onClick={() => cancel(s.id, s.total)}>取消</button>}
           </li>
         ))}
       </ul>
+      {sales.length > RECENT && (
+        <button type="button" onClick={() => setShowAll(!showAll)}>{showAll ? '新しい5件だけ表示' : `すべて表示（${sales.length}件）`}</button>
+      )}
 
       <h2>年間売上</h2>
       {years.length === 0 ? <p className="hint">まだ売上がありません。</p> : (
@@ -66,7 +82,7 @@ export function Sales({ store, data }: { store: Store; data: AppData }) {
       {works.length === 0 ? <p className="hint">まだ頒布がありません。</p> : (
         <table>
           <thead><tr><th>作品</th><th>累計（セット分を含む）</th></tr></thead>
-          <tbody>{works.map(([id, w]) => <tr key={id}><td>{nameOf(id, w.name)}</td><td>{w.qty}冊</td></tr>)}</tbody>
+          <tbody>{works.map(([id, w]) => <tr key={id}><td>{nameOf(id, w.name)}</td><td>{w.qty}点</td></tr>)}</tbody>
         </table>
       )}
     </div>

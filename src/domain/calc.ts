@@ -104,6 +104,31 @@ export function eventSummary(sales: Sale[], eventId: string) {
   return { total: active.reduce((sum, s) => sum + s.total, 0), count: active.length, items: [...items.values()] }
 }
 
+export interface StockRow { productId: string; name: string; sold: number; left: number | null; revenue: number; setOnly: boolean }
+
+/** イベントの商品ごとの頒布数と残り。売れていない商品も含む。セットのみの品の頒布数は、セットで出た数。イベントから外した商品の残りはnull。 */
+export function stockRows(ctx: SaleContext): StockRow[] {
+  const sold = new Map(eventSummary(ctx.sales, ctx.eventId).items.map((i) => [i.productId, i]))
+  const used = soldStock(ctx.sales, ctx.eventId)
+  const left = remaining(ctx)
+  const rows: StockRow[] = ctx.products.flatMap((product) => {
+    const item = findItem(ctx, product.id)
+    if (!item) return []
+    const own = sold.get(product.id)
+    const setOnly = !item.sellable && !own
+    return [{
+      productId: product.id, name: product.name, setOnly,
+      sold: setOnly ? (used.get(product.id) ?? 0) : (own?.qty ?? 0),
+      left: product.kind === 'sharedSet' ? availableToAdd(ctx, {}, product.id) : (left.get(product.id) ?? 0),
+      revenue: own?.revenue ?? 0,
+    }]
+  })
+  for (const i of sold.values()) {
+    if (!rows.some((r) => r.productId === i.productId)) rows.push({ productId: i.productId, name: findProduct(ctx, i.productId)?.name ?? i.name, setOnly: false, sold: i.qty, left: null, revenue: i.revenue })
+  }
+  return rows
+}
+
 const JST_OFFSET_MS = 9 * 60 * 60 * 1000
 const jstYear = (iso: string) => new Date(Date.parse(iso) + JST_OFFSET_MS).getUTCFullYear()
 

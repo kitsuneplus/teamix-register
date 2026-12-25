@@ -107,12 +107,22 @@ table { width: 100%; border-collapse: collapse; }
 th { font-size: .8rem; font-weight: 500; color: var(--muted); }
 th, td { padding: 8px 4px; text-align: right; border-bottom: 1px solid var(--line); }
 th:first-child, td:first-child { text-align: left; overflow-wrap: anywhere; }
+.headline { padding: 12px 16px; border-left: 4px solid var(--gold); background: var(--panel); }
+.stock th:first-child { width: 44%; }
+.stock td { font-size: 1.05rem; }
+.stock td:first-child { font-size: .95rem; word-break: keep-all; }
+.stock td.left, .stock td.out { font-weight: 700; }
+.stock td.left { color: var(--gold); }
+.stock small { display: block; font-size: .75rem; }
+.stock .set-only td:not(.left, .out) { color: var(--muted); }
+.sales .sale-head { display: flex; align-items: baseline; gap: 12px; }
+.sale-head strong { font-size: 1.2rem; }
 .cards li { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .cards li > button { flex: none; }
 .card-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .card-actions { display: grid; gap: 8px; }
 .canceled .card-main, .canceled .thumb { opacity: .6; }
-.canceled .card-main > strong { text-decoration: line-through; }
+.canceled .card-main strong { text-decoration: line-through; }
 .tag { font-size: .8rem; color: var(--gold); white-space: nowrap; }
 .thumb { flex: none; width: 56px; border-radius: 6px; overflow: hidden; }
 .field { display: grid; gap: 4px; font-size: .875rem; color: var(--muted); }
