@@ -19,12 +19,16 @@ it('送信後に取り消した会計は、もう一度送る', () => {
 
 describe('送信', () => {
   it('応答で状態の一致を確認できた会計だけを送信済みにする', async () => {
-    const f = good({ results: [{ id: '1', canceled: false }, { id: '2', canceled: false }, { id: '3', canceled: true }] })
+    const f = good({ results: [{ id: '1', canceled: false }, { id: '2', canceled: false }, { id: '3', canceled: true, canceledAt: 't' }] })
     expect((await sendSales(config, [sale('1'), sale('2', 't'), sale('3', 't'), sale('4')], [], f)).confirmed).toEqual({ 1: 'active', 3: 't' })
   })
   it('シートで取消済みの会計は、取消日時を受け取る', async () => {
     const f = good({ results: [{ id: '1', canceled: true, canceledAt: 't' }] })
     expect(await sendSales(config, [sale('1')], [], f)).toMatchObject({ confirmed: {}, canceled: { 1: 't' } })
+  })
+  it('両方の端末で取り消した会計は、シートの取消日時に合わせる', async () => {
+    const f = good({ results: [{ id: '1', canceled: true, canceledAt: '先' }] })
+    expect(await sendSales(config, [sale('1', '後')], [], f)).toMatchObject({ confirmed: {}, canceled: { 1: '先' } })
   })
   it('内容が食い違う会計は、送信済みにしない', async () => {
     const f = good({ results: [{ id: '1', canceled: false, conflict: true }] })

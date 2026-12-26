@@ -95,9 +95,9 @@ export function Settings({ store, data, updateReady, applyUpdate }: {
       <p>{data.lastBackupAt ? `最後の書き出し：${formatTime(data.lastBackupAt)}` : 'まだ書き出していません。'}{unsaved > 0 && `　バックアップしていない会計：${unsaved}件`}</p>
       <p className="hint">イベント当日は、昼と終了後に書き出してください。</p>
       <button type="button" className="primary wide" onClick={backup}>バックアップを書き出す</button>
-      <label className="field">バックアップから復元
+      {data.syncConfig ? <p className="hint">バックアップからの復元は、共有シートの接続を解除してから行えます。</p> : <label className="field">バックアップから復元
         <input type="file" accept=".json,application/json" onChange={(e) => { restore(e.target.files?.[0]); e.target.value = '' }} />
-      </label>
+      </label>}
 
       </>}
 

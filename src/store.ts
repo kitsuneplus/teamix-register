@@ -218,7 +218,7 @@ export function useStore() {
     let failure: string | null = null
     try {
       await pullSales(config)
-      if (Date.now() - catalogAt.current > CATALOG_MS && !current.current?.cart) {
+      if (Date.now() - catalogAt.current > CATALOG_MS) {
         const found = await checkCatalog(config)
         if (current.current?.syncConfig?.key === config.key) setUpdate(found.kind === 'notice' ? null : found)
       }
@@ -258,10 +258,16 @@ export function useStore() {
 
   const applyReview = useCallback((raw: RawCatalog, from: SyncConfig) => once(async () => {
     if (current.current?.cart) throw new Error('会計の入力中は反映できません。入力中の会計を確定するか空にしてから、もう一度同期してください。')
+    // 確認している間にシートが直されていたら、新しい内容で確認し直す
+    const latest = await checkCatalog(from)
+    if (latest.kind !== 'changes' || JSON.stringify(latest.raw) !== JSON.stringify(raw)) {
+      setUpdate(null)
+      return setReview(latest)
+    }
     const { errors, warnings } = await applyRaw(raw, from)
     setUpdate(null)
     setReview(errors.length > 0 ? { kind: 'errors', errors } : { kind: 'notice', text: '頒布物を反映しました。', warnings })
-  }), [once, applyRaw])
+  }), [once, applyRaw, checkCatalog])
 
   /** 接続を確かめてから保存する。失敗したら理由を返す。 */
   const connectSheet = useCallback(async (url: string, key: string): Promise<string | null> => {

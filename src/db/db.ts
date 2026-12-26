@@ -149,9 +149,10 @@ export async function replaceAll(db: Db, next: Contents): Promise<void> {
   const meta = tx.objectStore('meta')
   const syncConfig = (await meta.get('syncConfig')) as SyncConfig | undefined
   // シートに届いていない会計を失わせない
-  if (syncConfig && pendingSales(await tx.objectStore('sales').getAll(), ((await meta.get('synced')) as Synced | undefined) ?? {}).length > 0) throw new Error('まだシートに送っていない会計があります。先に「同期する」を押してください')
+  if (syncConfig?.role === 'register' && pendingSales(await tx.objectStore('sales').getAll(), ((await meta.get('synced')) as Synced | undefined) ?? {}).length > 0) throw new Error('まだシートに送っていない会計があります。先に「同期する」を押してください')
+  // 復元した会計が、つないでいるシートへ送られるのを防ぐ
+  if (syncConfig && next.sales.length + next.products.length > 0) throw new Error('共有シートに接続中は復元できません。先に接続を解除してください')
   const book = syncConfig ? await meta.get('book') : next.book
-  if (syncConfig && next.book && next.book !== book && next.sales.length > 0) throw new Error('別の共有シートの会計が入っています。接続を解除してから復元してください')
   await Promise.all([
     ...names.map((name) => tx.objectStore(name).clear()),
     ...next.products.map((v) => tx.objectStore('products').add(v)),

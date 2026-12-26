@@ -100,7 +100,7 @@ export async function sendSales(
   for (const sale of sales) {
     const result = results.find((r) => r.id === sale.id)
     if (!result || result.conflict) continue
-    if (result.canceled === !!sale.canceledAt) confirmed[sale.id] = stateOf(sale)
+    if ((result.canceled ? result.canceledAt : 'active') === stateOf(sale)) confirmed[sale.id] = stateOf(sale)
     else if (result.canceledAt) canceled[sale.id] = result.canceledAt
   }
   return { confirmed, canceled, conflicts: results.filter((r) => r.conflict).length, info }

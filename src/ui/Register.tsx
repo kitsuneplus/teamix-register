@@ -28,9 +28,11 @@ export function Register({ store, data, event }: { store: Store; data: AppData; 
     if (!stale || saving.current) return
     store.setCart(event.id, cart)
     setAdjusted(true)
+    // 受け渡しの途中で合計と釣り銭が変わらないよう、確かめ直してもらう
+    setCashOpen(false)
   }, [stale])
   // 同じお客さんを2人で打たないよう、ほかの人の直近の会計を知らせる
-  const other = data.sales.find((s) => s.eventId === event.id && !s.canceledAt && s.by && s.by !== data.syncConfig?.name && Date.now() - Date.parse(s.at) < RECENT_MS)
+  const other = data.syncConfig && data.sales.find((s) => s.eventId === event.id && !s.canceledAt && s.by && s.by !== data.syncConfig!.name && Date.now() - Date.parse(s.at) < RECENT_MS)
   const tiles = data.products.flatMap((product) => {
     const item = data.eventItems.find((i) => i.eventId === event.id && i.productId === product.id)
     return item?.sellable ? [{ product, item }] : []

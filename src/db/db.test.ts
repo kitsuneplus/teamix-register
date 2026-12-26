@@ -66,13 +66,12 @@ describe('会計の保存', () => {
 
 describe('シートとの接続', () => {
   const config: SyncConfig = { url: 'u', key: 'ひみつ', name: '店主', role: 'register', device: 'd' }
-  it('秘密キーをバックアップに含めず、復元と全削除では接続を保つ', async () => {
+  it('秘密キーをバックアップに含めず、接続中は復元を断り、全削除では接続を保つ', async () => {
     await setSyncConfig(db, config)
     await markSynced(db, config, { s1: 'active' })
     const backup = await exportBackup(db, 't')
     expect(JSON.stringify(backup)).not.toContain('ひみつ')
-    await restoreBackup(db, backup)
-    expect(await loadAll(db)).toMatchObject({ syncConfig: config, synced: {} })
+    await expect(restoreBackup(db, backup)).rejects.toThrow('接続中')
     await clearAll(db)
     expect(await loadAll(db)).toMatchObject({ syncConfig: config, products: [] })
   })
@@ -109,7 +108,7 @@ describe('シートとの接続', () => {
     await expect(setSyncConfig(other, { ...config, book: 'B' })).rejects.toThrow('別の共有シート')
     await clearAll(other)
     await setSyncConfig(other, { ...config, book: 'B' })
-    await expect(restoreBackup(other, backup)).rejects.toThrow('別の共有シート')
+    await expect(restoreBackup(other, backup)).rejects.toThrow('接続中')
     expect((await loadAll(other)).sales).toEqual([])
   })
   it('単独で会計した端末や、商品を登録した端末の記録を、接続で失わせない', async () => {
@@ -133,6 +132,8 @@ describe('シートとの接続', () => {
     await setSyncConfig(db, { ...config, role: 'viewer' })
     await expect(saveSale(db, sale('s2'))).rejects.toThrow('閲覧')
     await expect(cancelSale(db, 's1', 't')).rejects.toThrow('閲覧')
+    await replaceSales(db, { ...config, role: 'viewer' }, [sale('s1')])
+    await clearAll(db)
     expect((await loadAll(db)).sales).toEqual([])
   })
   it('シートに送っていない会計や取消があれば、全データを置き換えない', async () => {
